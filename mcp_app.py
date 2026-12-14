@@ -1,0 +1,148 @@
+"""Remote MCP server (comfyui-mcp) for ComfyUI on Modal.
+
+Deploy with: modal deploy mcp_app.py
+"""
+
+import os
+import secrets
+import socket
+import subprocess
+import time
+from pathlib import Path
+
+import modal
+
+# Read on your machine at deploy time, when Modal builds the image.
+MCP_VERSION = os.getenv("MCP_VERSION") or "0.52.206"
+MCP_PORT = 9100
+OUTPUT_DIR = Path("/cache/ComfyUI/output")
+# If one of these changes, the server from the memory snapshot must restart.
+ENV_KEYS = (
+    "COMFYUI_URL",
+    "COMFYUI_AUTH_TOKEN",
+    "COMFYUI_AUTH_SCHEME",
+    "COMFYUI_MCP_HTTP_TOKEN",
+    "COMFYUI_JOB_TIMEOUT_S",
+    "COMFYUI_MCP_TOOL_MODE",
+)
+
+image = (
+    modal.Image.debian_slim(python_version="3.12")
+    .apt_install("curl")
+    .run_commands(
+        "curl -fsSL https://deb.nodesource.com/setup_24.x | bash -",
+        "apt-get install -y nodejs",
+        f"npm install -g comfyui-mcp@{MCP_VERSION}",
+    )
+    .pip_install("fastapi", "httpx")
+)
+
+app = modal.App("comfyui-mcp", image=image)
+vol = modal.Volume.from_name("hf-hub-cache", create_if_missing=True, version=2)
+
+
+def read_env() -> tuple:
+    return tuple(os.environ.get(key) for key in ENV_KEYS)
+
+
+@app.cls(
+    secrets=[modal.Secret.from_name("comfyui-mcp")],
+    volumes={"/cache": vol},
+    cpu=0.125,
+    memory=128,
+    max_containers=1,
+    # Must be longer than the job status checks: they keep the GPU awake.
+    scaledown_window=1200,
+    startup_timeout=180,
+    enable_memory_snapshot=True,
+)
+@modal.concurrent(max_inputs=20)
+class ComfyMCP:
+    def start_server(self):
+        # The public proxy reaches the server through localhost, so never
+        # start without a token.
+        if not os.environ.get("COMFYUI_MCP_HTTP_TOKEN"):
+            raise RuntimeError("COMFYUI_MCP_HTTP_TOKEN is not set")
+        self.env = read_env()
+        self.proc = subprocess.Popen(
+            ["comfyui-mcp", "--http", "--host", "127.0.0.1", "--port", str(MCP_PORT)]
+        )
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            if self.proc.poll() is not None:
+                raise RuntimeError(f"comfyui-mcp exited: {self.proc.returncode}")
+            try:
+                socket.create_connection(("127.0.0.1", MCP_PORT), 1).close()
+                return
+            except OSError:
+                time.sleep(0.2)
+        raise RuntimeError("comfyui-mcp did not open its port in time")
+
+    @modal.enter(snap=True)
+    def checkpoint(self):
+        # Modal takes the memory snapshot after this returns.
+        self.start_server()
+
+    @modal.enter(snap=False)
+    def restore(self):
+        if self.proc.poll() is None and self.env == read_env():
+            return
+        self.proc.terminate()
+        self.proc.wait()
+        self.start_server()
+
+    @modal.asgi_app()
+    def web(self):
+        import httpx
+        from starlette.applications import Starlette
+        from starlette.background import BackgroundTask
+        from starlette.responses import FileResponse, Response, StreamingResponse
+        from starlette.routing import Route
+
+        client = httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{MCP_PORT}", timeout=None
+        )
+        file_key = os.environ["FILE_KEY"].encode()
+
+        async def output(request):
+            key = request.path_params["key"].encode()
+            if not secrets.compare_digest(key, file_key):
+                return Response("Not found", status_code=404)
+            path = (OUTPUT_DIR / request.path_params["path"]).resolve()
+            if not path.is_relative_to(OUTPUT_DIR):
+                return Response("Not found", status_code=404)
+            if not path.is_file():
+                try:
+                    await vol.reload.aio()  # Get files from the GPU container.
+                except Exception as e:
+                    print(f"Volume reload failed: {e!r}")
+            if not path.is_file():
+                return Response("Not found", status_code=404)
+            return FileResponse(path)
+
+        async def mcp(request):
+            skip = {"host", "content-length", "connection", "accept-encoding"}
+            headers = {k: v for k, v in request.headers.items() if k not in skip}
+            upstream = await client.send(
+                client.build_request(
+                    request.method,
+                    "/mcp",
+                    headers=headers,
+                    content=await request.body(),
+                ),
+                stream=True,
+            )
+            drop = {"content-length", "transfer-encoding", "connection"}
+            return StreamingResponse(
+                upstream.aiter_raw(),
+                status_code=upstream.status_code,
+                headers={k: v for k, v in upstream.headers.items() if k not in drop},
+                background=BackgroundTask(upstream.aclose),
+            )
+
+        return Starlette(
+            routes=[
+                Route("/mcp", mcp, methods=["GET", "POST", "DELETE"]),
+                Route("/output/{key}/{path:path}", output),
+            ]
+        )

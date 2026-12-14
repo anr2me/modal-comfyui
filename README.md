@@ -132,6 +132,72 @@ MODAL_USE_AUTH=True
 You can access ComfyUI from the provided persistent URL when successfully deployed.  
 You will need to create a Modal's Proxy Token (from Settings) when using `MODAL_USE_AUTH`.
 
+## MCP Server
+
+`mcp_app.py` deploys [`comfyui-mcp`](https://github.com/artokun/comfyui-mcp) as a remote MCP server. An AI agent can then run your workflows on `ComfyGPU`. The server uses a CPU-only container. It also gives you links to your output files.
+
+**Note:** Do not use the URL of `ComfyMix` for this server. `ComfyMix` needs a browser to keep its websocket connection open.
+
+### Set Up
+
+1. Deploy `comfyui.py`. Record the URL of `ComfyGPU`.
+2. Create two long random values, one for `COMFYUI_MCP_HTTP_TOKEN` and one for `FILE_KEY`. Use only letters and numbers. You can use this command:
+   ```bash
+   python -c "import secrets; print(secrets.token_hex(32))"
+   ```
+3. Create the secret:
+   ```bash
+   modal secret create comfyui-mcp \
+     COMFYUI_URL=https://YOUR-COMFYGPU-URL \
+     COMFYUI_AUTH_TOKEN=wk-xxxx.ws-xxxx \
+     COMFYUI_MCP_HTTP_TOKEN=YOUR_MCP_TOKEN \
+     FILE_KEY=YOUR_FILE_KEY
+   ```
+   `COMFYUI_AUTH_TOKEN` is your Proxy Token ID and secret with a period between them. If you did not deploy `ComfyGPU` with `MODAL_USE_AUTH`, do not set this value.
+4. Deploy the server:
+   ```bash
+   modal deploy mcp_app.py
+   ```
+
+To use a different version of `comfyui-mcp`, set `MCP_VERSION` when you deploy:
+```bash
+MCP_VERSION=x.y.z modal deploy mcp_app.py
+```
+
+### Connect Your Client
+
+1. Add a custom connector with this URL: `https://YOUR-MCP-URL/mcp`
+2. Select no sign-in.
+3. Add this request header: `Authorization: Bearer YOUR_MCP_TOKEN`
+
+### Get Output Files
+
+Use this link to open a file:
+
+```
+https://YOUR-MCP-URL/output/YOUR_FILE_KEY/<subfolder>/<filename>
+```
+
+`<subfolder>` is relative to the ComfyUI `output` folder. If there is no subfolder, remove it from the link.
+
+To get links from your agent, add this text to its instructions:
+
+> Give output links as `https://YOUR-MCP-URL/output/YOUR_FILE_KEY/<subfolder>/<filename>`. Do not fetch the file.
+
+**Warning:** Each link contains `FILE_KEY`. A person who has one link can also get your other output files. If you share a link, change `FILE_KEY` and deploy again.
+
+A new file can take a short time to appear. If you see `Not found`, load the link again.
+
+### Use Fewer Tokens
+
+The server has many tools, and their definitions use many tokens. To show only 3 tools that find and call the other tools, add `COMFYUI_MCP_TOOL_MODE=compact` to the secret.
+
+### Long Jobs
+
+The server checks the job status while its container runs. These checks keep the GPU container awake. The MCP container stops after 20 minutes without a request. For a job that is longer than 20 minutes, ask your agent to check the status every 15 minutes.
+
+The server stops these checks after 30 minutes. To change this limit, add `COMFYUI_JOB_TIMEOUT_S` (in seconds) to the secret. When you create the secret again, include all the values and add `--force`.
+
 ## Features
 
 - **Auto-scaling**: Scales down to zero when not in use to save costs (modal's serverless can also auto-scales vertically, where CPU cores and RAM size can grow automatically as needed, so you don't need to overprovision them).
