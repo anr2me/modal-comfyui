@@ -168,9 +168,28 @@ A new release can contain errors. If it does, set `MCP_VERSION` to the last vers
 
 ### Connect Your Client
 
-1. Add a custom connector with this URL: `https://YOUR-MCP-URL/mcp`
-2. Select no sign-in.
-3. Add this request header: `Authorization: Bearer YOUR_MCP_TOKEN`
+There are two methods. If your client can send a request header, use the first method.
+
+#### Method 1: Request Header
+
+1. Add an MCP server with this URL: `https://YOUR-MCP-URL/mcp`
+2. Add this request header: `Authorization: Bearer YOUR_MCP_TOKEN`
+
+For a Claude custom connector, select no sign-in. Then add the header in `Request headers`. This section is in beta, and some accounts do not have it.
+
+#### Method 2: Key in the URL
+
+Use this method for a client that accepts only a URL, for example a ChatGPT custom connector.
+
+1. Create a new long random value. Use only letters and numbers. Do not use the value of `FILE_KEY` or `COMFYUI_MCP_HTTP_TOKEN`.
+2. Add `MCP_URL_KEY=YOUR_URL_KEY` to the secret. Include all the other values and add `--force`.
+3. Deploy the server again.
+4. Add an MCP server with this URL: `https://YOUR-MCP-URL/mcp/YOUR_URL_KEY`
+5. Select no authentication.
+
+If `MCP_URL_KEY` is not set, this URL is off.
+
+**Warning:** A person who has this URL can control your ComfyUI and use your GPU. Do not share it. The URL can also show in logs. If the URL leaks, change `MCP_URL_KEY` and deploy again.
 
 ### Get Output Files
 
