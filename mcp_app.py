@@ -118,16 +118,28 @@ class ComfyMCP:
         async def output(request):
             key = request.path_params["key"].encode()
             if not secrets.compare_digest(key, file_key):
+                print(
+                    f"[output-debug] key mismatch: got {len(key)} chars, "
+                    f"expected {len(file_key)} chars"
+                )
                 return Response("Not found", status_code=404)
             path = (OUTPUT_DIR / request.path_params["path"]).resolve()
             if not path.is_relative_to(OUTPUT_DIR):
+                print(f"[output-debug] outside output dir: {path}")
                 return Response("Not found", status_code=404)
             if not path.is_file():
+                print(f"[output-debug] missing, reloading volume: {path}")
                 try:
                     await vol.reload.aio()  # Get files from the GPU container.
+                    print("[output-debug] reload ok")
                 except Exception as e:
                     print(f"Volume reload failed: {e!r}")
             if not path.is_file():
+                names = sorted(p.name for p in OUTPUT_DIR.glob("*"))
+                print(
+                    f"[output-debug] still missing: {path}; "
+                    f"{len(names)} files in output dir; last: {names[-5:]}"
+                )
                 return Response("Not found", status_code=404)
             return FileResponse(path)
 
