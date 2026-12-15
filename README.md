@@ -132,6 +132,93 @@ MODAL_USE_AUTH=True
 You can access ComfyUI from the provided persistent URL when successfully deployed.  
 You will need to create a Modal's Proxy Token (from Settings) when using `MODAL_USE_AUTH`.
 
+## MCP Server
+
+`mcp_app.py` deploys [`comfyui-mcp`](https://github.com/artokun/comfyui-mcp) as a remote MCP server. An AI agent can then run your workflows on `ComfyGPU`. The server uses a CPU-only container. It also gives you links to your output files.
+
+**Note:** Do not use the URL of `ComfyMix` for this server. `ComfyMix` needs a browser to keep its websocket connection open.
+
+### Set Up
+
+1. Deploy `comfyui.py`. Record the URL of `ComfyGPU`.
+2. Create two long random values, one for `COMFYUI_MCP_HTTP_TOKEN` and one for `FILE_KEY`. Use only letters and numbers. You can use this command:
+   ```bash
+   python -c "import secrets; print(secrets.token_hex(32))"
+   ```
+3. Create the secret:
+   ```bash
+   modal secret create comfyui-mcp \
+     COMFYUI_URL=https://YOUR-COMFYGPU-URL \
+     COMFYUI_AUTH_TOKEN=wk-xxxx.ws-xxxx \
+     COMFYUI_MCP_HTTP_TOKEN=YOUR_MCP_TOKEN \
+     FILE_KEY=YOUR_FILE_KEY
+   ```
+   `COMFYUI_AUTH_TOKEN` is your Proxy Token ID and secret with a period between them. If you did not deploy `ComfyGPU` with `MODAL_USE_AUTH`, do not set this value.
+4. Deploy the server:
+   ```bash
+   modal deploy mcp_app.py
+   ```
+
+By default, each deploy installs the latest version of `comfyui-mcp`. To use a specific version, set `MCP_VERSION` when you deploy:
+```bash
+MCP_VERSION=x.y.z modal deploy mcp_app.py
+```
+
+A new release can contain errors. If it does, set `MCP_VERSION` to the last version that operated correctly.
+
+### Connect Your Client
+
+There are two methods. If your client can send a request header, use the first method.
+
+#### Method 1: Request Header
+
+1. Add an MCP server with this URL: `https://YOUR-MCP-URL/mcp`
+2. Add this request header: `Authorization: Bearer YOUR_MCP_TOKEN`
+
+For a Claude custom connector, select no sign-in. Then add the header in `Request headers`. This section is in beta, and some accounts do not have it.
+
+#### Method 2: Key in the URL
+
+Use this method for a client that accepts only a URL, for example a ChatGPT custom connector.
+
+1. Create a new long random value. Use only letters and numbers. Do not use the value of `FILE_KEY` or `COMFYUI_MCP_HTTP_TOKEN`.
+2. Add `MCP_URL_KEY=YOUR_URL_KEY` to the secret. Include all the other values and add `--force` (i.e. `modal secret create comfyui-mcp --force \`).
+3. Deploy the server again.
+4. Add an MCP server with this URL: `https://YOUR-MCP-URL/mcp/YOUR_URL_KEY`
+5. Select no authentication.
+
+If `MCP_URL_KEY` is not set, this URL is off.
+
+**Warning:** A person who has this URL can control your ComfyUI and use your GPU. Do not share it. The URL can also show in logs. If the URL leaks, change `MCP_URL_KEY` and deploy again.
+
+### Get Output Files
+
+Use this link to open a file:
+
+```
+https://YOUR-MCP-URL/output/YOUR_FILE_KEY/<subfolder>/<filename>
+```
+
+`<subfolder>` is relative to the ComfyUI `output` folder. If there is no subfolder, remove it from the link.
+
+To get links from your agent, add this text to its instructions:
+
+> Give output links as `https://YOUR-MCP-URL/output/YOUR_FILE_KEY/<subfolder>/<filename>`. Do not fetch the file.
+
+**Warning:** Each link contains `FILE_KEY`. A person who has one link can also get your other output files. If you share a link, change `FILE_KEY` and deploy again.
+
+A new file can take a short time to appear. If you see `Not found`, load the link again.
+
+### Use Fewer Tokens
+
+The server has many tools, and their definitions use many tokens. To show only 3 tools that find and call the other tools, add `COMFYUI_MCP_TOOL_MODE=compact` to the secret.
+
+### Long Jobs
+
+The server checks the job status while its container runs. These checks keep the GPU container awake. The MCP container stops after 20 minutes without a request. For a job that is longer than 20 minutes, ask your agent to check the status every 15 minutes.
+
+The server stops these checks after 30 minutes. To change this limit, add `COMFYUI_JOB_TIMEOUT_S` (in seconds) to the secret. When you create the secret again, include all the values and add `--force`.
+
 ## Features
 
 - **Auto-scaling**: Scales down to zero when not in use to save costs (modal's serverless can also auto-scales vertically, where CPU cores and RAM size can grow automatically as needed, so you don't need to overprovision them).
