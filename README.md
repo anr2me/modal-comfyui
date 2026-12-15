@@ -182,7 +182,7 @@ For a Claude custom connector, select no sign-in. Then add the header in `Reques
 Use this method for a client that accepts only a URL, for example a ChatGPT custom connector.
 
 1. Create a new long random value. Use only letters and numbers. Do not use the value of `FILE_KEY` or `COMFYUI_MCP_HTTP_TOKEN`.
-2. Add `MCP_URL_KEY=YOUR_URL_KEY` to the secret. Include all the other values and add `--force`.
+2. Add `MCP_URL_KEY=YOUR_URL_KEY` to the secret. Include all the other values and add `--force` (i.e. `modal secret create comfyui-mcp --force \`).
 3. Deploy the server again.
 4. Add an MCP server with this URL: `https://YOUR-MCP-URL/mcp/YOUR_URL_KEY`
 5. Select no authentication.
