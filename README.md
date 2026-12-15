@@ -159,10 +159,12 @@ You will need to create a Modal's Proxy Token (from Settings) when using `MODAL_
    modal deploy mcp_app.py
    ```
 
-To use a different version of `comfyui-mcp`, set `MCP_VERSION` when you deploy:
+By default, each deploy installs the latest version of `comfyui-mcp`. To use a specific version, set `MCP_VERSION` when you deploy:
 ```bash
 MCP_VERSION=x.y.z modal deploy mcp_app.py
 ```
+
+A new release can contain errors. If it does, set `MCP_VERSION` to the last version that operated correctly.
 
 ### Connect Your Client
 

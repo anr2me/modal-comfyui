@@ -3,17 +3,25 @@
 Deploy with: modal deploy mcp_app.py
 """
 
+import json
 import os
 import secrets
 import socket
 import subprocess
 import time
+import urllib.request
 from pathlib import Path
 
 import modal
 
 # Read on your machine at deploy time, when Modal builds the image.
-MCP_VERSION = os.getenv("MCP_VERSION") or "0.52.206"
+MCP_VERSION = os.getenv("MCP_VERSION") or "latest"
+if MCP_VERSION == "latest" and modal.is_local():
+    # Use the real version number. If the text stays "latest", Modal reuses
+    # the cached image and keeps the old release.
+    url = "https://registry.npmjs.org/comfyui-mcp/latest"
+    with urllib.request.urlopen(url, timeout=30) as response:
+        MCP_VERSION = json.load(response)["version"]
 MCP_PORT = 9100
 OUTPUT_DIR = Path("/cache/ComfyUI/output")
 # If one of these changes, the server from the memory snapshot must restart.
