@@ -61,6 +61,9 @@ def read_env() -> tuple:
     max_containers=1,
     # Must be longer than the job status checks: they keep the GPU awake.
     scaledown_window=1200,
+    # Longest time for one request. A request that starts the GPU container
+    # can wait for a free GPU.
+    timeout=1800,
     startup_timeout=180,
     enable_memory_snapshot=True,
 )
