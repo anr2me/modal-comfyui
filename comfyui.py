@@ -590,6 +590,8 @@ app = modal.App(
                 "COMFYGPU_ARGS": str(COMFYGPU_ARGS),
                 "COMFYMIX_ARGS": str(COMFYMIX_ARGS),
                 "JOBS_CUTOFFTIME": str(JOBS_CUTOFFTIME),
+                # custom nodes specific env vars
+                "QCM_RESTARTED_AFTER_CRASH": "1", # ComfyUI-QueueControlMax
             }
         ),
     ]
