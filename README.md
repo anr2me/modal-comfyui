@@ -215,7 +215,7 @@ The server has many tools, and their definitions use many tokens. To show only 3
 
 ### Long Jobs
 
-The server checks the job status while its container runs. These checks keep the GPU container awake. The MCP container stops after 20 minutes without a request. For a job that is longer than 20 minutes, ask your agent to check the status every 15 minutes.
+The server checks the job status while its container runs. These checks keep the GPU container awake. The MCP container stops after 20 minutes without a request. For a job that is longer than 20 minutes, ask your agent to check the status every 15 minutes or less.
 
 The server stops these checks after 30 minutes. To change this limit, add `COMFYUI_JOB_TIMEOUT_S` (in seconds) to the secret. When you create the secret again, include all the values and add `--force` (i.e. `modal secret create comfyui-mcp --force \`).
 
