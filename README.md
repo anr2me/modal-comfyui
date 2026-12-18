@@ -134,7 +134,7 @@ You will need to create a Modal's Proxy Token (from Settings) when using `MODAL_
 
 ## MCP Server
 
-`mcp_app.py` deploys [`comfyui-mcp`](https://github.com/artokun/comfyui-mcp) as a remote MCP server. An AI agent can then run your workflows on `ComfyGPU`. The server uses a CPU-only container. It also gives you links to your output files.
+`mcp_app.py` deploys [`comfyui-mcp`](https://github.com/artokun/comfyui-mcp) as a remote MCP server. An AI agent can then run your workflows on `ComfyGPU`. The server uses a CPU-only container. It also gives you links to your output files. It can add and delete files on the volume without the GPU container.
 
 **Note:** Do not use the URL of `ComfyMix` for this server. `ComfyMix` needs a browser to keep its websocket connection open.
 
@@ -209,9 +209,75 @@ To get links from your agent, add this text to its instructions:
 
 A new file can take a short time to appear. If you see `Not found`, load the link again.
 
+### Manage Input and Output Files
+
+The MCP container mounts the same volume as `ComfyGPU`. It can add and delete files without the GPU container. This saves GPU time. The files stay on the volume until you delete them.
+
+#### The `volume_files` Tool
+
+The server adds the `volume_files` tool to the same MCP connection. You do not need a second connector. The tool has these actions:
+
+| Action | What it does |
+| --- | --- |
+| `list` | Shows the newest files of `input` or `output`. |
+| `hash` | Calculates the sha256 of one file on the server. |
+| `fetch` | Downloads a URL into `input`. It skips a file that has the same sha256. |
+| `status` | Shows the progress of a `fetch` job. |
+| `delete` | Deletes files for good. |
+| `empty_trash` | Deletes the `.cmcp-trash` folders for good. |
+
+The `fetch` action works in these steps:
+
+1. The server downloads the file in the background. It calculates the sha256 while it downloads.
+2. If you give `sha256` and the file exists with this hash, the server does not download anything.
+3. If the file exists and you give no `sha256`, the server downloads the new file. It compares the hashes. It keeps the old file if the content is the same.
+4. If the content is different, the server keeps the old file. To replace it, set `overwrite` to `true`.
+
+The server calculates the hash of an existing file on the volume. You do not download that file. The server saves each hash with the size and the modification time of the file. It calculates the hash again only when the file changes.
+
+A `fetch` job stops if the container restarts. Start the job again. The server blocks URLs that point to private or local addresses.
+
+The `delete` and `empty_trash` actions change nothing unless `confirm` is `true`. Without `confirm`, they show what they would delete. Tell your agent to ask you before it sets `confirm` to `true`.
+
+**Note:** The `trash_outputs` action of `get_image` does not free space. It moves files to `<folder>/.cmcp-trash/` on the same volume. It also needs the ComfyUI panel, so it uses the GPU container. `comfyui-mcp` does not let the agent empty the trash. Use `empty_trash` to free the space. This action replaces the step in the Media tab of the panel.
+
+#### Upload a File
+
+Use this request to upload a file to the `input` folder:
+
+```bash
+curl -T video.mp4 \
+  -H "Authorization: Bearer YOUR_MCP_TOKEN" \
+  -H "X-Sha256: $(sha256sum video.mp4 | cut -d' ' -f1)" \
+  https://YOUR-MCP-URL/input/YOUR_FILE_KEY/<subfolder>/video.mp4
+```
+
+The request needs `YOUR_FILE_KEY` in the URL and the token in the header. The server writes the file in a temporary file. It adds the file to the volume when the upload is complete.
+
+To save bandwidth, send a `HEAD` request first. Use the same URL and header, with `curl -I`. The reply has the `X-Size` and `X-Sha256` headers. If the file does not exist, the reply is `404`. If the hash is the same, do not upload the file.
+
+These are the replies to an upload:
+
+| Status | Meaning |
+| --- | --- |
+| `201` | The server created the file. |
+| `200` | The server replaced the file, or it skipped the file because the content is the same. |
+| `409` | The file has other content. This reply occurs only if you add `?overwrite=0` to the URL. |
+| `422` | The sha256 of the data is not the same as `X-Sha256`. The server did not keep the data. |
+
+Modal can limit the size of a request body. If a large upload fails, use the `fetch` action.
+
+#### Use the Files in a Workflow
+
+Put the file name in a loader node, for example `LoadImage` or `VHS_LoadVideo`. Before `ComfyGPU` gets a new prompt or an `object_info` request, it reloads the volume. This gives it the new files and removes the deleted files from its view.
+
+`ComfyGPU` reloads the volume only when ComfyUI has no queued job. A reload fails if a file is open. During a reload, the volume looks empty. If a job runs, the new files appear after the job ends. If you see `Volume reload skipped` in the logs, this is the reason.
+
+The server keeps the hash cache and the temporary files in `/cache/.comfyui-mcp` on the volume.
+
 ### Use Fewer Tokens
 
-The server has many tools, and their definitions use many tokens. To show only 3 tools that find and call the other tools, add `COMFYUI_MCP_TOOL_MODE=compact` to the secret.
+The server has many tools, and their definitions use many tokens. To show only 3 tools that find and call the other tools, add `COMFYUI_MCP_TOOL_MODE=compact` to the secret. The `volume_files` tool stays in the list.
 
 ### Long Jobs
 
