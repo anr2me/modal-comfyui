@@ -13,6 +13,8 @@ import urllib.request
 from pathlib import Path
 
 import modal
+from upload_page import CSP, PAGE
+from volume_tools import TOOL_NAME, ToolError, VolumeFiles, add_tool_to_tools_list, parse_rpc
 
 # Read on your machine at deploy time, when Modal builds the image.
 MCP_VERSION = os.getenv("MCP_VERSION") or "latest"
@@ -23,7 +25,10 @@ if MCP_VERSION == "latest" and modal.is_local():
     with urllib.request.urlopen(url, timeout=30) as response:
         MCP_VERSION = json.load(response)["version"]
 MCP_PORT = 9100
+INPUT_DIR = Path("/cache/ComfyUI/input")
 OUTPUT_DIR = Path("/cache/ComfyUI/output")
+# Hash cache and temporary files of volume_files. Keep this outside the ComfyUI folders.
+STATE_DIR = Path("/cache/.comfyui-mcp")
 # If one of these changes, the server from the memory snapshot must restart.
 ENV_KEYS = (
     "COMFYUI_URL",
@@ -43,6 +48,7 @@ image = (
         f"npm install -g comfyui-mcp@{MCP_VERSION}",
     )
     .pip_install("fastapi", "httpx")
+    .add_local_python_source("volume_tools", "upload_page")
 )
 
 app = modal.App("comfyui-mcp", image=image)
@@ -107,7 +113,8 @@ class ComfyMCP:
         import httpx
         from starlette.applications import Starlette
         from starlette.background import BackgroundTask
-        from starlette.responses import FileResponse, Response, StreamingResponse
+        from starlette.requests import ClientDisconnect
+        from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
         from starlette.routing import Route
 
         client = httpx.AsyncClient(
@@ -117,6 +124,15 @@ class ComfyMCP:
         # Optional: for clients that cannot send a request header.
         url_key = os.environ.get("MCP_URL_KEY", "").encode()
         token = os.environ["COMFYUI_MCP_HTTP_TOKEN"]
+        files = VolumeFiles(
+            {"input": INPUT_DIR, "output": OUTPUT_DIR},
+            STATE_DIR,
+            reload=vol.reload.aio,
+            commit=vol.commit.aio,
+        )
+
+        def bearer_ok(value: str) -> bool:
+            return secrets.compare_digest(value.encode(), f"Bearer {token}".encode())
 
         async def output(request):
             key = request.path_params["key"].encode()
@@ -137,18 +153,47 @@ class ComfyMCP:
                 return Response("Not found", status_code=404)
             return FileResponse(path)
 
-        async def forward(request, auth=None):
+        def upstream_headers(request, auth=None):
             skip = {"host", "content-length", "connection", "accept-encoding"}
             headers = {k: v for k, v in request.headers.items() if k not in skip}
             if auth:
                 headers.pop("x-api-key", None)
                 headers["authorization"] = auth
+            return headers
+
+        async def forward(request, auth=None):
+            body = await request.body()
+            message = parse_rpc(body) if request.method == "POST" else None
+            method = message.get("method") if message else None
+            params = message.get("params") if message else None
+
+            if method == "tools/call" and isinstance(params, dict) and params.get("name") == TOOL_NAME:
+                # This call does not reach comfyui-mcp, so check the token here.
+                if not bearer_ok(auth or request.headers.get("authorization", "")):
+                    return Response("Unauthorized", status_code=401,
+                                    headers={"www-authenticate": "Bearer"})
+                result = await files.call(params.get("arguments") or {})
+                return JSONResponse({"jsonrpc": "2.0", "id": message.get("id"), "result": result})
+
+            if method == "tools/list":
+                upstream = await client.post(
+                    "/mcp", headers=upstream_headers(request, auth), content=body)
+                data = upstream.content
+                if upstream.status_code == 200:
+                    data = add_tool_to_tools_list(data, upstream.headers.get("content-type", ""))
+                drop = {"content-length", "transfer-encoding", "connection", "content-encoding"}
+                return Response(
+                    data,
+                    status_code=upstream.status_code,
+                    headers={k: v for k, v in upstream.headers.items() if k not in drop},
+                )
+
             upstream = await client.send(
                 client.build_request(
                     request.method,
                     "/mcp",
-                    headers=headers,
-                    content=await request.body(),
+                    headers=upstream_headers(request, auth),
+                    content=body,
                 ),
                 stream=True,
             )
@@ -169,10 +214,82 @@ class ComfyMCP:
                 return Response("Not found", status_code=404)
             return await forward(request, auth=f"Bearer {token}")
 
+        async def upload_page(request):
+            # The page holds no secret. The upload itself needs the token.
+            key = request.path_params["key"].encode()
+            if not secrets.compare_digest(key, file_key):
+                return Response("Not found", status_code=404)
+            return HTMLResponse(PAGE, headers={
+                "cache-control": "no-store",
+                "content-security-policy": CSP,
+                "referrer-policy": "no-referrer",
+            })
+
+        def write_allowed(request) -> bool:
+            # A write needs FILE_KEY in the URL and the MCP token in the header.
+            key = request.path_params["key"].encode()
+            return secrets.compare_digest(key, file_key) and bearer_ok(
+                request.headers.get("authorization", "")
+            )
+
+        async def input_file(request):
+            # Upload to the input folder. The link needs FILE_KEY and the token.
+            if not write_allowed(request):
+                return Response("Not found", status_code=404)
+            name = request.path_params["path"]
+            try:
+                if request.method == "HEAD":
+                    info = await files.head_input(name)
+                    if info is None:
+                        return Response(status_code=404)
+                    return Response(
+                        status_code=200,
+                        headers={"x-size": str(info["size"]), "x-sha256": info["sha256"]},
+                    )
+                expected = request.headers.get("x-sha256")
+                overwrite = request.query_params.get("overwrite", "1") != "0"
+                status, body = await files.put_input(
+                    name, request.stream(), expected.lower() if expected else None, overwrite)
+            except ToolError as exc:
+                return JSONResponse({"status": "error", "error": str(exc)}, status_code=400)
+            return JSONResponse(body, status_code=status)
+
+        async def chunks(request):
+            # Resumable upload. POST starts it or gives the offset to resume from.
+            # PATCH adds the next part. DELETE removes an unfinished upload.
+            if not write_allowed(request):
+                return Response("Not found", status_code=404)
+            upload_id = request.path_params["id"]
+            try:
+                if request.method == "POST":
+                    try:
+                        info = await request.json()
+                    except ValueError:
+                        raise ToolError("The body must be JSON.")
+                    status, body = await files.upload_session(upload_id, info)
+                elif request.method == "PATCH":
+                    try:
+                        offset = int(request.headers.get("upload-offset", ""))
+                    except ValueError:
+                        raise ToolError("The Upload-Offset header is missing.")
+                    if offset < 0:
+                        raise ToolError("Upload-Offset must be 0 or more.")
+                    status, body = await files.upload_chunk(upload_id, offset, request.stream())
+                else:
+                    status, body = await files.upload_abort(upload_id)
+            except ToolError as exc:
+                return JSONResponse({"status": "error", "error": str(exc)}, status_code=400)
+            except ClientDisconnect:
+                return Response(status_code=499)
+            return JSONResponse(body, status_code=status)
+
         return Starlette(
             routes=[
                 Route("/mcp", mcp, methods=["GET", "POST", "DELETE"]),
                 Route("/mcp/{key}", mcp_url_key, methods=["GET", "POST", "DELETE"]),
                 Route("/output/{key}/{path:path}", output),
+                Route("/input/{key}/{path:path}", input_file, methods=["PUT", "HEAD"]),
+                Route("/chunks/{key}/{id}", chunks, methods=["POST", "PATCH", "DELETE"]),
+                Route("/upload/{key}", upload_page),
             ]
         )
