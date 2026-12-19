@@ -267,6 +267,31 @@ These are the replies to an upload:
 
 Modal can limit the size of a request body. If a large upload fails, use the `fetch` action.
 
+#### Upload with a File Picker
+
+Open this link in the browser of your phone:
+
+```
+https://YOUR-MCP-URL/upload/YOUR_FILE_KEY
+```
+
+1. Enter your MCP token. The page saves it in the browser of your phone.
+2. Optional: enter a subfolder.
+3. Tap **Choose files** and select one or more files. To select a whole folder, tap **Choose folder**. Some mobile browsers do not support this.
+4. The upload starts when you select the files.
+
+For each file, the page does these steps:
+
+1. It calculates the sha256 in the browser.
+2. It asks the server for the hash of a file with the same name.
+3. It sends the file only if the hash is different.
+
+Keep the page open until the upload is complete. The page asks the screen to stay on during the upload.
+
+The page loads the `hash-wasm` library from jsDelivr. The version is fixed, and the page checks the file with an integrity hash. If the library does not load, the page sends the file without the hash check. The server then compares the content and keeps the old file if the content is the same.
+
+The page uses the `PUT` route from the previous section, so the same size limit applies. The page contains no secret. A person who has only the link cannot upload a file, because an upload needs the token.
+
 #### Use the Files in a Workflow
 
 Put the file name in a loader node, for example `LoadImage` or `VHS_LoadVideo`. Before `ComfyGPU` gets a new prompt or an `object_info` request, it reloads the volume. This gives it the new files and removes the deleted files from its view.

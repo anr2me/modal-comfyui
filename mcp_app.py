@@ -13,6 +13,7 @@ import urllib.request
 from pathlib import Path
 
 import modal
+from upload_page import CSP, PAGE
 from volume_tools import TOOL_NAME, ToolError, VolumeFiles, add_tool_to_tools_list, parse_rpc
 
 # Read on your machine at deploy time, when Modal builds the image.
@@ -47,7 +48,7 @@ image = (
         f"npm install -g comfyui-mcp@{MCP_VERSION}",
     )
     .pip_install("fastapi", "httpx")
-    .add_local_python_source("volume_tools")
+    .add_local_python_source("volume_tools", "upload_page")
 )
 
 app = modal.App("comfyui-mcp", image=image)
@@ -112,7 +113,7 @@ class ComfyMCP:
         import httpx
         from starlette.applications import Starlette
         from starlette.background import BackgroundTask
-        from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
+        from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
         from starlette.routing import Route
 
         client = httpx.AsyncClient(
@@ -212,6 +213,17 @@ class ComfyMCP:
                 return Response("Not found", status_code=404)
             return await forward(request, auth=f"Bearer {token}")
 
+        async def upload_page(request):
+            # The page holds no secret. The upload itself needs the token.
+            key = request.path_params["key"].encode()
+            if not secrets.compare_digest(key, file_key):
+                return Response("Not found", status_code=404)
+            return HTMLResponse(PAGE, headers={
+                "cache-control": "no-store",
+                "content-security-policy": CSP,
+                "referrer-policy": "no-referrer",
+            })
+
         async def input_file(request):
             # Upload to the input folder. The link needs FILE_KEY and the token.
             key = request.path_params["key"].encode()
@@ -243,5 +255,6 @@ class ComfyMCP:
                 Route("/mcp/{key}", mcp_url_key, methods=["GET", "POST", "DELETE"]),
                 Route("/output/{key}/{path:path}", output),
                 Route("/input/{key}/{path:path}", input_file, methods=["PUT", "HEAD"]),
+                Route("/upload/{key}", upload_page),
             ]
         )
