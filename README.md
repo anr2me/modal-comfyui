@@ -277,20 +277,42 @@ https://YOUR-MCP-URL/upload/YOUR_FILE_KEY
 
 1. Enter your MCP token. The page saves it in the browser of your phone.
 2. Optional: enter a subfolder.
-3. Tap **Choose files** and select one or more files. To select a whole folder, tap **Choose folder**. Some mobile browsers do not support this.
-4. The upload starts when you select the files.
+3. Tap **Choose files** and select one or more files. To select a whole folder, tap **Choose folder**. Some mobile browsers do not support this. The page keeps the folder structure.
+4. The upload starts when you select the files. If you select more files during an upload, the page adds them to the queue.
 
 For each file, the page does these steps:
 
 1. It calculates the sha256 in the browser.
-2. It asks the server for the hash of a file with the same name.
-3. It sends the file only if the hash is different.
+2. It asks the server if a file with the same name and the same hash exists. If it does, the page skips the file.
+3. It sends the file in parts of 8 MiB. The server checks the sha256 of the complete file at the end.
 
 Keep the page open until the upload is complete. The page asks the screen to stay on during the upload.
 
+##### Resume an Upload
+
+If the network fails, the page tries again by itself. It waits for the network to return. After 12 failures in a row, it stops.
+
+If the page closes or you must stop, select the same file again. The page shows `Continuing from` and a size. It sends only the part that the server does not have. The file must be the same. The page uses the file name, the size and the hash to find the unfinished upload.
+
+The server keeps the parts of an unfinished upload in `/cache/.comfyui-mcp/uploads` on the volume. It removes an unfinished upload after 3 days. The server ignores any data after the last part that it confirmed, for example data from a crash.
+
+##### Technical Details
+
+The page uses these requests. All of them need `YOUR_FILE_KEY` in the URL and the token in the `Authorization` header.
+
+| Request | Use |
+| --- | --- |
+| `POST /chunks/YOUR_FILE_KEY/<id>` | Starts an upload, or gives the offset to continue from. The body is JSON with `name`, `size`, `sha256` and `overwrite`. |
+| `PATCH /chunks/YOUR_FILE_KEY/<id>` | Adds the next part. The `Upload-Offset` header must be the offset that the server confirmed. |
+| `DELETE /chunks/YOUR_FILE_KEY/<id>` | Removes an unfinished upload. |
+
+The `<id>` has 16 to 64 letters, numbers, `-` or `_`. If the offset is wrong, the server answers `409` with the correct offset. If the final hash is wrong, the server answers `422` and removes the data.
+
+The server does not check file extensions. ComfyUI nodes show only the files that have an extension they know. Some nodes, for example `VHS_LoadVideo`, show only files in the top level of the `input` folder. Upload videos without a subfolder if a node does not show them.
+
 The page loads the `hash-wasm` library from jsDelivr. The version is fixed, and the page checks the file with an integrity hash. If the library does not load, the page sends the file without the hash check. The server then compares the content and keeps the old file if the content is the same.
 
-The page uses the `PUT` route from the previous section, so the same size limit applies. The page contains no secret. A person who has only the link cannot upload a file, because an upload needs the token.
+The page contains no secret. A person who has only the link cannot upload a file, because an upload needs the token.
 
 #### Use the Files in a Workflow
 

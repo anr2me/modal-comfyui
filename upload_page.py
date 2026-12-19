@@ -71,12 +71,13 @@ const KEY = location.pathname.split('/').filter(Boolean)[1] || '';
 const $ = (id) => document.getElementById(id);
 const CHUNK = 8 * 1024 * 1024;
 let busy = false;
+const MAX_FAILS = 12;
 
 try { $('token').value = localStorage.getItem('cmcp-token') || ''; $('sub').value = localStorage.getItem('cmcp-sub') || ''; } catch (e) {}
 
 const hasHash = typeof hashwasm !== 'undefined' && hashwasm.createSHA256;
 $('note').textContent = hasHash
-  ? 'Keep this page open during the upload. A file is not sent if the server has the same file.'
+  ? 'Keep this page open during the upload. If it stops, select the same files again to continue. A file is not sent if the server has the same file.'
   : 'The hash tool did not load. The page cannot compare hashes before it sends a file. The server still checks the content after the upload.';
 
 function fmt(n) {
@@ -95,6 +96,7 @@ function addRow(name, size) {
   return {
     status(text, cls) { s.textContent = text; s.className = 'st ' + (cls || ''); },
     progress(v) { p.value = v; },
+    is(text) { return s.textContent === text; },
     done() { p.remove(); },
   };
 }
@@ -109,67 +111,138 @@ async function sha256(file, onProgress) {
   return h.digest();
 }
 
-function put(url, file, headers, onProgress) {
+function xhr(method, url, headers, body, onProgress) {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
-    x.open('PUT', url);
+    x.open(method, url);
+    x.timeout = 300000;
     for (const k in headers) x.setRequestHeader(k, headers[k]);
-    x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
-    x.onload = () => resolve({ status: x.status, text: x.responseText });
+    if (onProgress) x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded); };
+    x.onload = () => {
+      let json = {}; try { json = JSON.parse(x.responseText); } catch (e) {}
+      resolve({ status: x.status, json, text: x.responseText });
+    };
     x.onerror = () => reject(new Error('Network error'));
-    x.send(file);
+    x.ontimeout = () => reject(new Error('Timeout'));
+    x.send(body);
   });
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitOnline() {
+  if (navigator.onLine !== false) return;
+  await new Promise((r) => { window.addEventListener('online', r, { once: true }); setTimeout(r, 60000); });
+}
+const hex = (bytes) => Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+async function makeId(text) {
+  // The same file gives the same id. This is how an upload can resume.
+  try {
+    return hex(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))).slice(0, 48);
+  } catch (e) {
+    return hex(crypto.getRandomValues(new Uint8Array(24)));
+  }
+}
+
+function report(row, res) {
+  const b = res.json || {};
+  if (res.status === 201 || (res.status === 200 && b.status === 'created')) row.status('Uploaded', 'ok');
+  else if (res.status === 200 && b.status === 'skipped') row.status('Skipped. The server has the same file.', 'ok');
+  else if (res.status === 200 && b.status === 'replaced') row.status('Replaced the old file', 'ok');
+  else if (res.status === 409) row.status('Not changed. The file exists with other content.', 'warn');
+  else if (res.status === 422) row.status('The hash is different. The server removed the data. Try again.', 'err');
+  else if (res.status === 404) row.status('Not found. Check the token and the key in the address.', 'err');
+  else row.status('Error ' + res.status + ': ' + (b.error || (res.text || '').slice(0, 120)), 'err');
 }
 
 async function uploadOne(file, token, sub, overwrite) {
-  const rel = (file.webkitRelativePath || file.name);
-  const path = encPath((sub ? sub + '/' : '') + rel);
-  const row = addRow((sub ? sub + '/' : '') + rel, file.size);
-  const url = location.origin + '/input/' + encodeURIComponent(KEY) + '/' + path;
+  const rel = file.webkitRelativePath || file.name;
+  const full = (sub ? sub + '/' : '') + rel;
+  const row = addRow(full, file.size);
   const auth = { authorization: 'Bearer ' + token };
+  let fails = 0;
+  const retry = async () => {
+    fails++;
+    if (fails > MAX_FAILS) throw new Error('The connection failed too many times. Select the file again to continue.');
+    row.status('Connection problem. Trying again (' + fails + ')');
+    await waitOnline();
+    await sleep(Math.min(30000, 1000 * 2 ** fails));
+  };
   try {
     let digest = null;
     if (hasHash) {
       row.status('Calculating hash');
       digest = await sha256(file, row.progress);
       row.progress(0);
-      row.status('Asking the server');
-      const head = await fetch(url, { method: 'HEAD', headers: auth });
-      if (head.status === 200 && head.headers.get('x-sha256') === digest) {
-        row.status('Skipped. The server has the same file.', 'ok'); row.done(); return;
-      }
     }
-    row.status('Uploading');
-    const headers = Object.assign({}, auth);
-    if (digest) headers['x-sha256'] = digest;
-    const res = await put(url + (overwrite ? '' : '?overwrite=0'), file, headers, row.progress);
-    let body = {}; try { body = JSON.parse(res.text); } catch (e) {}
-    if (res.status === 201) row.status('Uploaded', 'ok');
-    else if (res.status === 200 && body.status === 'skipped') row.status('Skipped. The server has the same file.', 'ok');
-    else if (res.status === 200) row.status('Replaced the old file', 'ok');
-    else if (res.status === 409) row.status('Not changed. The file exists with other content.', 'warn');
-    else if (res.status === 422) row.status('The hash is different. The server did not keep the file. Try again.', 'err');
-    else if (res.status === 404) row.status('Not found. Check the token and the key in the address.', 'err');
-    else row.status('Error ' + res.status + ': ' + (body.error || res.text.slice(0, 120)), 'err');
+    const id = await makeId(full + '|' + file.size + '|' + (digest || file.lastModified));
+    const url = location.origin + '/chunks/' + encodeURIComponent(KEY) + '/' + id;
+    const start = async () => {
+      for (;;) {
+        try {
+          const r = await xhr('POST', url, Object.assign({ 'content-type': 'application/json' }, auth),
+            JSON.stringify({ name: full, size: file.size, sha256: digest, overwrite }));
+          if (r.status < 500) return r;
+        } catch (e) {}
+        await retry();
+      }
+    };
+    row.status('Asking the server');
+    const first = await start();
+    if (first.status !== 200 && first.status !== 201) { report(row, first); row.done(); return; }
+    let st = first.json;
+    if (st.status === 'ready' && st.offset > 0) row.status('Continuing from ' + fmt(st.offset), 'warn');
+    else if (st.status === 'ready') row.status('Uploading');
+    while (st.status === 'ready' || st.status === 'partial') {
+      const offset = st.offset;
+      const end = Math.min(file.size, offset + (st.chunk_size || CHUNK));
+      row.progress(offset / file.size);
+      let r = null;
+      try {
+        r = await xhr('PATCH', url,
+          Object.assign({ 'upload-offset': String(offset), 'content-type': 'application/octet-stream' }, auth),
+          file.slice(offset, end), (loaded) => row.progress((offset + loaded) / file.size));
+      } catch (e) {}
+      if (r && r.status === 409 && r.json.status === 'offset_mismatch') {
+        st = { status: 'partial', offset: r.json.offset, chunk_size: st.chunk_size };
+        continue;
+      }
+      if (!r || r.status >= 500 || (r.status === 404 && r.json.status === 'unknown_session')) {
+        await retry();
+        const again = await start();
+        if (again.status !== 200 && again.status !== 201) { report(row, again); row.done(); return; }
+        st = again.json;
+        continue;
+      }
+      fails = 0;
+      if (r.status === 200 && r.json.status === 'partial') {
+        st = r.json;
+        if (!row.is('Uploading')) row.status('Uploading');
+        continue;
+      }
+      report(row, r); row.done(); return;
+    }
+    report(row, first);
   } catch (e) {
     row.status('Error: ' + e.message, 'err');
   }
   row.done();
 }
 
+const queue = [];
 async function run(fileList) {
   const files = Array.from(fileList);
-  if (!files.length || busy) return;
+  if (!files.length) return;
+  if (busy) { queue.push(...files); return; }  // the running loop takes these files
   const token = $('token').value.trim();
   if (!token) { alert('Enter the MCP token first.'); return; }
   const sub = $('sub').value.trim().replace(/^\\/+|\\/+$/g, '');
   try { localStorage.setItem('cmcp-token', token); localStorage.setItem('cmcp-sub', sub); } catch (e) {}
-  busy = true; $('pickFiles').disabled = $('pickDir').disabled = true;
+  busy = true;
+  queue.push(...files);
   let lock = null;
   try { lock = await navigator.wakeLock.request('screen'); } catch (e) {}
-  for (const f of files) await uploadOne(f, token, sub, $('over').checked);
+  while (queue.length) await uploadOne(queue.shift(), token, sub, $('over').checked);
   try { if (lock) await lock.release(); } catch (e) {}
-  busy = false; $('pickFiles').disabled = $('pickDir').disabled = false;
+  busy = false;
 }
 
 $('pickFiles').onclick = () => $('files').click();

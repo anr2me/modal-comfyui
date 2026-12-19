@@ -113,6 +113,7 @@ class ComfyMCP:
         import httpx
         from starlette.applications import Starlette
         from starlette.background import BackgroundTask
+        from starlette.requests import ClientDisconnect
         from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
         from starlette.routing import Route
 
@@ -224,12 +225,16 @@ class ComfyMCP:
                 "referrer-policy": "no-referrer",
             })
 
+        def write_allowed(request) -> bool:
+            # A write needs FILE_KEY in the URL and the MCP token in the header.
+            key = request.path_params["key"].encode()
+            return secrets.compare_digest(key, file_key) and bearer_ok(
+                request.headers.get("authorization", "")
+            )
+
         async def input_file(request):
             # Upload to the input folder. The link needs FILE_KEY and the token.
-            key = request.path_params["key"].encode()
-            if not secrets.compare_digest(key, file_key) or not bearer_ok(
-                request.headers.get("authorization", "")
-            ):
+            if not write_allowed(request):
                 return Response("Not found", status_code=404)
             name = request.path_params["path"]
             try:
@@ -249,12 +254,42 @@ class ComfyMCP:
                 return JSONResponse({"status": "error", "error": str(exc)}, status_code=400)
             return JSONResponse(body, status_code=status)
 
+        async def chunks(request):
+            # Resumable upload. POST starts it or gives the offset to resume from.
+            # PATCH adds the next part. DELETE removes an unfinished upload.
+            if not write_allowed(request):
+                return Response("Not found", status_code=404)
+            upload_id = request.path_params["id"]
+            try:
+                if request.method == "POST":
+                    try:
+                        info = await request.json()
+                    except ValueError:
+                        raise ToolError("The body must be JSON.")
+                    status, body = await files.upload_session(upload_id, info)
+                elif request.method == "PATCH":
+                    try:
+                        offset = int(request.headers.get("upload-offset", ""))
+                    except ValueError:
+                        raise ToolError("The Upload-Offset header is missing.")
+                    if offset < 0:
+                        raise ToolError("Upload-Offset must be 0 or more.")
+                    status, body = await files.upload_chunk(upload_id, offset, request.stream())
+                else:
+                    status, body = await files.upload_abort(upload_id)
+            except ToolError as exc:
+                return JSONResponse({"status": "error", "error": str(exc)}, status_code=400)
+            except ClientDisconnect:
+                return Response(status_code=499)
+            return JSONResponse(body, status_code=status)
+
         return Starlette(
             routes=[
                 Route("/mcp", mcp, methods=["GET", "POST", "DELETE"]),
                 Route("/mcp/{key}", mcp_url_key, methods=["GET", "POST", "DELETE"]),
                 Route("/output/{key}/{path:path}", output),
                 Route("/input/{key}/{path:path}", input_file, methods=["PUT", "HEAD"]),
+                Route("/chunks/{key}/{id}", chunks, methods=["POST", "PATCH", "DELETE"]),
                 Route("/upload/{key}", upload_page),
             ]
         )

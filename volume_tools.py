@@ -34,6 +34,11 @@ MAX_NAMES = 100
 MAX_LIST = 200
 MAX_JOBS = 20
 MAX_REDIRECTS = 5
+# Resumable uploads
+UPLOAD_CHUNK = 8 * 1024 * 1024
+UPLOAD_TTL = 3 * 86400  # remove an unfinished upload after 3 days
+COMMIT_EVERY = 64 * 1024 * 1024
+_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 
 TOOL_DEFINITION = {
     "name": TOOL_NAME,
@@ -257,6 +262,8 @@ class VolumeFiles:
     ):
         self.roots = roots
         self.tmp_dir = state_dir / "tmp"
+        self.upload_dir = state_dir / "uploads"
+        self._locks: dict[str, asyncio.Lock] = {}
         self.cache = HashCache(state_dir / "hashes.json")
         self._reload = reload
         self._commit = commit
@@ -401,6 +408,196 @@ class VolumeFiles:
         if warning:
             body["warning"] = warning
         return (200 if existing else 201), body
+
+    # ----------------------------------------------------- resumable upload
+
+    def _upload_paths(self, upload_id) -> tuple[Path, Path]:
+        if not isinstance(upload_id, str) or not _ID_RE.match(upload_id):
+            raise ToolError("The upload id must have 16 to 64 letters, numbers, - or _.")
+        return self.upload_dir / f"{upload_id}.json", self.upload_dir / f"{upload_id}.part"
+
+    @staticmethod
+    def _read_meta(meta_path: Path) -> dict | None:
+        try:
+            meta = json.loads(meta_path.read_text())
+            return meta if isinstance(meta, dict) else None
+        except (OSError, ValueError):
+            return None
+
+    @staticmethod
+    def _write_meta(meta_path: Path, meta: dict) -> None:
+        meta_path.parent.mkdir(parents=True, exist_ok=True)
+        temp = meta_path.with_name(meta_path.name + ".tmp")
+        temp.write_text(json.dumps(meta))
+        os.replace(temp, meta_path)
+
+    @staticmethod
+    def _drop_upload(meta_path: Path, part: Path) -> None:
+        meta_path.unlink(missing_ok=True)
+        part.unlink(missing_ok=True)
+
+    @staticmethod
+    def _safe_offset(meta: dict, part: Path) -> int:
+        # The confirmed offset and the real file size must both allow the data.
+        # Bytes after the confirmed offset can come from a crash. Ignore them.
+        try:
+            on_disk = part.stat().st_size
+        except OSError:
+            on_disk = 0
+        return max(0, min(int(meta.get("offset", 0)), on_disk))
+
+    def _lock(self, upload_id: str) -> asyncio.Lock:
+        return self._locks.setdefault(upload_id, asyncio.Lock())
+
+    def _purge_stale(self) -> None:
+        if not self.upload_dir.is_dir():
+            return
+        cutoff = time.time() - UPLOAD_TTL
+        for entry in self.upload_dir.iterdir():
+            try:
+                if entry.stat().st_mtime < cutoff and entry.suffix in (".json", ".part", ".tmp"):
+                    entry.unlink()
+            except OSError:
+                pass
+
+    async def upload_session(self, upload_id: str, info) -> tuple[int, dict]:
+        """POST /chunks/...: start an upload or get the offset to resume from."""
+        meta_path, part = self._upload_paths(upload_id)
+        if not isinstance(info, dict):
+            raise ToolError("The body must be a JSON object.")
+        size = info.get("size")
+        if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+            raise ToolError("size must be a whole number that is 0 or more.")
+        expected = info.get("sha256")
+        if expected:
+            expected = str(expected).strip().lower()
+            if not _is_sha256(expected):
+                raise ToolError("sha256 must have 64 hex characters.")
+        else:
+            expected = None
+        overwrite = info.get("overwrite", True) is not False
+        _base, dest, rel = self._resolve("input", info.get("name"))
+        async with self._lock(upload_id):
+            await self._sync_view()
+            await asyncio.to_thread(self._purge_stale)
+            if dest.exists() and not dest.is_file():
+                raise ToolError(f"{rel} is a folder.")
+            if dest.is_file():
+                old_hash, _cached = await self._hash("input", rel, dest)
+                if expected and old_hash == expected:
+                    self._drop_upload(meta_path, part)
+                    return 200, {"status": "skipped", "reason": "same sha256", "name": rel,
+                                 "size": dest.stat().st_size, "sha256": old_hash}
+                if not overwrite:
+                    return 409, {"status": "exists", "name": rel, "sha256": old_hash,
+                                 "note": "The file has other content."}
+            meta = self._read_meta(meta_path)
+            if meta and (meta.get("name"), meta.get("size"), meta.get("sha256")) != (rel, size, expected):
+                self._drop_upload(meta_path, part)
+                meta = None
+            if meta is None:
+                self.upload_dir.mkdir(parents=True, exist_ok=True)
+                part.write_bytes(b"")
+                meta = {"name": rel, "size": size, "sha256": expected, "offset": 0}
+            offset = self._safe_offset(meta, part)
+            if offset < size:
+                os.truncate(part, offset)  # remove bytes after the confirmed offset
+            meta.update(offset=offset, overwrite=overwrite)
+            await asyncio.to_thread(self._write_meta, meta_path, meta)
+            if offset >= size:  # an empty file, or all data arrived before a crash
+                return await self._finish_upload(upload_id, meta, meta_path, part, dest, rel)
+            return 200, {"status": "ready", "offset": offset, "size": size, "chunk_size": UPLOAD_CHUNK}
+
+    async def upload_chunk(self, upload_id: str, offset: int, chunks) -> tuple[int, dict]:
+        """PATCH /chunks/...: add the next part of the file at `offset`."""
+        meta_path, part = self._upload_paths(upload_id)
+        async with self._lock(upload_id):
+            meta = self._read_meta(meta_path)
+            if meta is None:
+                return 404, {"status": "unknown_session",
+                             "note": "Start the upload again with POST."}
+            size = meta["size"]
+            current = self._safe_offset(meta, part)
+            if offset != current:
+                return 409, {"status": "offset_mismatch", "offset": current}
+            _base, dest, rel = self._resolve("input", meta["name"])
+            got = 0
+            buffer = bytearray()
+            handle = open(part, "r+b")
+            try:
+                handle.seek(offset)
+                handle.truncate()
+                async for chunk in chunks:
+                    if offset + got + len(buffer) + len(chunk) > size:
+                        raise ToolError("The chunk is larger than the rest of the file.")
+                    buffer += chunk
+                    if len(buffer) >= FLUSH:
+                        data = bytes(buffer)
+                        buffer.clear()
+                        await asyncio.to_thread(handle.write, data)
+                        got += len(data)
+                if buffer:
+                    data = bytes(buffer)
+                    buffer.clear()
+                    await asyncio.to_thread(handle.write, data)
+                    got += len(data)
+                await asyncio.to_thread(handle.flush)
+                handle.close()
+            except BaseException:
+                # The client is gone or the data is wrong. Go back to the last confirmed offset.
+                handle.close()
+                try:
+                    os.truncate(part, offset)
+                except OSError:
+                    pass
+                raise
+            if got == 0:
+                return 400, {"status": "empty_chunk"}
+            new_offset = offset + got
+            meta["offset"] = new_offset
+            await asyncio.to_thread(self._write_meta, meta_path, meta)
+            if new_offset >= size:
+                return await self._finish_upload(upload_id, meta, meta_path, part, dest, rel)
+            if new_offset // COMMIT_EVERY != offset // COMMIT_EVERY:
+                await self._commit_changes()  # keep the part file if the container stops
+            return 200, {"status": "partial", "offset": new_offset}
+
+    async def _finish_upload(self, upload_id, meta, meta_path: Path, part: Path, dest: Path, rel: str):
+        digest = await asyncio.to_thread(sha256_file, part)
+        expected = meta.get("sha256")
+        if expected and digest != expected:
+            self._drop_upload(meta_path, part)
+            return 422, {"status": "hash_mismatch", "expected": expected, "received": digest,
+                         "note": "The server removed the data. Upload the file again."}
+        existing = dest.is_file()
+        if existing:
+            old_hash, _cached = await self._hash("input", rel, dest)
+            if old_hash == digest:
+                self._drop_upload(meta_path, part)
+                return 200, {"status": "skipped", "reason": "same content", "name": rel,
+                             "size": meta["size"], "sha256": digest}
+            if not meta.get("overwrite", True):
+                self._drop_upload(meta_path, part)
+                return 409, {"status": "exists", "name": rel, "sha256": old_hash,
+                             "note": "The file has other content."}
+        await asyncio.to_thread(_move_into_place, part, dest)
+        meta_path.unlink(missing_ok=True)
+        self._locks.pop(upload_id, None)
+        self._remember("input", rel, dest, digest)
+        warning = await self._commit_changes()
+        body = {"status": "replaced" if existing else "created", "name": rel,
+                "size": meta["size"], "sha256": digest}
+        if warning:
+            body["warning"] = warning
+        return (200 if existing else 201), body
+
+    async def upload_abort(self, upload_id: str) -> tuple[int, dict]:
+        """DELETE /chunks/...: remove an unfinished upload."""
+        meta_path, part = self._upload_paths(upload_id)
+        async with self._lock(upload_id):
+            self._drop_upload(meta_path, part)
+        self._locks.pop(upload_id, None)
+        return 200, {"status": "aborted"}
 
     # ------------------------------------------------------------- MCP tool
 
