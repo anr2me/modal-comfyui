@@ -35,7 +35,7 @@ _PAGE = """<!doctype html>
   button.alt { background:transparent; color:var(--acc); border:1px solid var(--acc); }
   button:disabled { opacity:.5; }
   .check { display:flex; gap:8px; align-items:center; margin-top:12px; font-size:14px; color:var(--muted); }
-  #note { font-size:13px; color:var(--muted); margin-top:10px; }
+  #note, #dirnote { font-size:13px; color:var(--muted); margin-top:10px; }
   #list { margin-top:16px; }
   .item { border-top:1px solid var(--line); padding:10px 0; }
   .name { word-break:break-all; font-size:15px; }
@@ -64,6 +64,7 @@ _PAGE = """<!doctype html>
   <button id="pickFiles">Choose files</button>
   <button id="pickDir" class="alt">Choose folder</button>
 </div>
+<div id="dirnote">After you pick a folder, your browser can ask "Upload files to this site?". The browser shows this message, not this page. Tap its button to continue. The page only adds the files to the list. It sends nothing until you tap Upload below.</div>
 <input id="files" type="file" multiple hidden>
 <input id="dir" type="file" webkitdirectory multiple hidden>
 

@@ -277,7 +277,7 @@ https://YOUR-MCP-URL/upload/YOUR_FILE_KEY
 
 1. Enter your MCP token. The page saves it in the browser of your phone.
 2. Optional: enter a subfolder.
-3. Tap **Choose files** and select one or more files. To select a whole folder, tap **Choose folder**. Some mobile browsers do not support this. The page keeps the folder structure.
+3. Tap **Choose files** and select one or more files. To select a whole folder, tap **Choose folder**. Some mobile browsers do not support this. The page keeps the folder structure. Your browser can ask `Upload files to this site?` at this step. The browser creates this message, and the page cannot change it. The page only adds the files to the list. It sends nothing until you tap **Upload**.
 4. Check the list. Each line shows the target path in the `input` folder. Tap **Remove** to take one file out of the list. Tap **Clear list** to remove all files. The page does not add the same file twice.
 5. Tap **Upload**. The page uploads the files in the list. If you pick more files during an upload, they wait in the list for the next upload.
 
