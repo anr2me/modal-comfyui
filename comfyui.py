@@ -1722,8 +1722,36 @@ class ComfyGPU:
         async def shutdown():
             await client.aclose()
 
+        reload_state = {"last": 0.0, "busy": False}
+
+        async def reload_volume_if_idle():
+            # Other containers (ie. the MCP server) can add or delete files in /cache/ComfyUI/input.
+            # Reload the volume, so ComfyUI can see their changes (the writer must have committed).
+            # Reloading fails if a file is open, and the volume looks empty to this container
+            # while the reload runs. So reload only when ComfyUI has no queued job.
+            import time
+            now = time.monotonic()
+            if reload_state["busy"] or now - reload_state["last"] < 5:
+                return
+            reload_state["busy"] = True
+            try:
+                resp = await client.get("/prompt", timeout=5)
+                if resp.json().get("exec_info", {}).get("queue_remaining", 1) > 0:
+                    return  # ComfyUI is busy. New files will show up on a later request.
+                reload_state["last"] = now
+                await vol.reload.aio()
+            except Exception as e:
+                print(f"Volume reload skipped: {e!r}")
+            finally:
+                reload_state["busy"] = False
+
         @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
         async def proxy_http(path: str, request: Request):
+            # A new prompt (and its validation) needs the latest input files.
+            if (request.method == "POST" and path in ("prompt", "api/prompt")) or (
+                request.method == "GET" and path.startswith(("object_info", "api/object_info"))
+            ):
+                await reload_volume_if_idle()
             query = request.url.query  # str, the raw query as received
             url = f"/{path}" + (f"?{query}" if query else "")
             req = client.build_request(

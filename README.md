@@ -134,7 +134,7 @@ You will need to create a Modal's Proxy Token (from Settings) when using `MODAL_
 
 ## MCP Server
 
-`mcp_app.py` deploys [`comfyui-mcp`](https://github.com/artokun/comfyui-mcp) as a remote MCP server. An AI agent can then run your workflows on `ComfyGPU`. The server uses a CPU-only container. It also gives you links to your output files.
+`mcp_app.py` deploys [`comfyui-mcp`](https://github.com/artokun/comfyui-mcp) as a remote MCP server. An AI agent can then run your workflows on `ComfyGPU`. The server uses a CPU-only container. It also gives you links to your output files. It can add and delete files on the volume without the GPU container.
 
 **Note:** Do not use the URL of `ComfyMix` for this server. `ComfyMix` needs a browser to keep its websocket connection open.
 
@@ -209,9 +209,131 @@ To get links from your agent, add this text to its instructions:
 
 A new file can take a short time to appear. If you see `Not found`, load the link again.
 
+### Manage Input and Output Files
+
+The MCP container mounts the same volume as `ComfyGPU`. It can add and delete files without the GPU container. This saves GPU time. The files stay on the volume until you delete them.
+
+#### The `volume_files` Tool
+
+The server adds the `volume_files` tool to the same MCP connection. You do not need a second connector. The tool has these actions:
+
+| Action | What it does |
+| --- | --- |
+| `list` | Shows the newest files of `input` or `output`. |
+| `hash` | Calculates the sha256 of one file on the server. |
+| `fetch` | Downloads a URL into `input`. It skips a file that has the same sha256. |
+| `status` | Shows the progress of a `fetch` job. It also shows jobs from before a restart. |
+| `delete` | Deletes files for good. |
+| `empty_trash` | Deletes the `.cmcp-trash` folders for good. |
+
+The `fetch` action works in these steps:
+
+1. The server downloads the file in the background. It calculates the sha256 while it downloads.
+2. If you give `sha256` and the file exists with this hash, the server does not download anything.
+3. If the file exists and you give no `sha256`, the server downloads the new file. It compares the hashes. It keeps the old file if the content is the same.
+4. If the content is different, the server keeps the old file. To replace it, set `overwrite` to `true`.
+
+The server calculates the hash of an existing file on the volume. You do not download that file. The server saves each hash with the size and the modification time of the file. It calculates the hash again only when the file changes.
+
+The `fetch` action continues after an interruption:
+
+- **Network error:** the server tries again up to 8 times in a row. Each time, it continues from the last saved byte with an HTTP `Range` request. A try that makes progress resets the count.
+- **Container stop:** the server saves the job and the downloaded data on the volume, in `/cache/.comfyui-mcp/fetch`. When the container starts again, it continues the jobs that were running. A stopped container does not start by itself. It starts at the next request to the server, for example `status`.
+- **Too many errors:** the job gets the state `error`. The data stays on the volume. Call `fetch` again with the same `url` and `name` to continue.
+- **Changed file:** the server sends `If-Range` with the saved `ETag` or date. If the file on the website changed, or the website does not support `Range`, the download starts again from the beginning.
+- **Check at the end:** the server calculates the sha256 of the complete file. If you gave `sha256`, it compares the two values. Give `sha256` for large files. Then an error in the data cannot stay unseen.
+
+The server keeps the state of a job for 3 days. This state includes the URL. If the URL has a secret, the secret is in the saved state. The server blocks URLs that point to private or local addresses.
+
+The `delete` and `empty_trash` actions change nothing unless `confirm` is `true`. Without `confirm`, they show what they would delete. Tell your agent to ask you before it sets `confirm` to `true`.
+
+**Note:** The `trash_outputs` action of `get_image` does not free space. It moves files to `<folder>/.cmcp-trash/` on the same volume. It also needs the ComfyUI panel, so it uses the GPU container. `comfyui-mcp` does not let the agent empty the trash. Use `empty_trash` to free the space. This action replaces the step in the Media tab of the panel.
+
+#### Upload a File
+
+Use this request to upload a file to the `input` folder:
+
+```bash
+curl -T video.mp4 \
+  -H "Authorization: Bearer YOUR_MCP_TOKEN" \
+  -H "X-Sha256: $(sha256sum video.mp4 | cut -d' ' -f1)" \
+  https://YOUR-MCP-URL/input/YOUR_FILE_KEY/<subfolder>/video.mp4
+```
+
+The request needs `YOUR_FILE_KEY` in the URL and the token in the header. The server writes the file in a temporary file. It adds the file to the volume when the upload is complete.
+
+To save bandwidth, send a `HEAD` request first. Use the same URL and header, with `curl -I`. The reply has the `X-Size` and `X-Sha256` headers. If the file does not exist, the reply is `404`. If the hash is the same, do not upload the file.
+
+These are the replies to an upload:
+
+| Status | Meaning |
+| --- | --- |
+| `201` | The server created the file. |
+| `200` | The server replaced the file, or it skipped the file because the content is the same. |
+| `409` | The file has other content. This reply occurs only if you add `?overwrite=0` to the URL. |
+| `422` | The sha256 of the data is not the same as `X-Sha256`. The server did not keep the data. |
+
+Modal can limit the size of a request body. If a large upload fails, use the `fetch` action.
+
+#### Upload with a File Picker
+
+Open this link in the browser of your phone:
+
+```
+https://YOUR-MCP-URL/upload/YOUR_FILE_KEY
+```
+
+1. Enter your MCP token. The page saves it in the browser of your phone.
+2. Optional: enter a subfolder.
+3. Tap **Choose files** and select one or more files. To select a whole folder, tap **Choose folder**. Some mobile browsers do not support this. The page keeps the folder structure. Your browser can ask `Upload files to this site?` at this step. The browser creates this message, and the page cannot change it. The page only adds the files to the list. It sends nothing until you tap **Upload**.
+4. Check the list. Each line shows the target path in the `input` folder. Tap **Remove** to take one file out of the list. Tap **Clear list** to remove all files. The page does not add the same file twice.
+5. Tap **Upload**. The page uploads the files in the list. If you pick more files during an upload, they wait in the list for the next upload.
+
+For each file, the page does these steps:
+
+1. It calculates the sha256 in the browser.
+2. It asks the server if a file with the same name and the same hash exists. If it does, the page skips the file.
+3. It sends the file in parts of 8 MiB. The server checks the sha256 of the complete file at the end.
+
+Keep the page open until the upload is complete. The page asks the screen to stay on during the upload.
+
+##### Resume an Upload
+
+If the network fails, the page tries again by itself. It waits for the network to return. After 12 failures in a row, it stops.
+
+If the page closes or you must stop, select the same file again and tap **Upload**. The page shows `Continuing from` and a size. It sends only the part that the server does not have. The file must be the same. The page uses the file name, the size and the hash to find the unfinished upload.
+
+The server keeps the parts of an unfinished upload in `/cache/.comfyui-mcp/uploads` on the volume. It removes an unfinished upload after 3 days. The server ignores any data after the last part that it confirmed, for example data from a crash.
+
+##### Technical Details
+
+The page uses these requests. All of them need `YOUR_FILE_KEY` in the URL and the token in the `Authorization` header.
+
+| Request | Use |
+| --- | --- |
+| `POST /chunks/YOUR_FILE_KEY/<id>` | Starts an upload, or gives the offset to continue from. The body is JSON with `name`, `size`, `sha256` and `overwrite`. |
+| `PATCH /chunks/YOUR_FILE_KEY/<id>` | Adds the next part. The `Upload-Offset` header must be the offset that the server confirmed. |
+| `DELETE /chunks/YOUR_FILE_KEY/<id>` | Removes an unfinished upload. |
+
+The `<id>` has 16 to 64 letters, numbers, `-` or `_`. If the offset is wrong, the server answers `409` with the correct offset. If the final hash is wrong, the server answers `422` and removes the data.
+
+The server does not check file extensions. ComfyUI nodes show only the files that have an extension they know. Some nodes, for example `VHS_LoadVideo`, show only files in the top level of the `input` folder. Upload videos without a subfolder if a node does not show them.
+
+The page loads the `hash-wasm` library from jsDelivr. The version is fixed, and the page checks the file with an integrity hash. If the library does not load, the page sends the file without the hash check. The server then compares the content and keeps the old file if the content is the same.
+
+The page contains no secret. A person who has only the link cannot upload a file, because an upload needs the token.
+
+#### Use the Files in a Workflow
+
+Put the file name in a loader node, for example `LoadImage` or `VHS_LoadVideo`. Before `ComfyGPU` gets a new prompt or an `object_info` request, it reloads the volume. This gives it the new files and removes the deleted files from its view.
+
+`ComfyGPU` reloads the volume only when ComfyUI has no queued job. A reload fails if a file is open. During a reload, the volume looks empty. If a job runs, the new files appear after the job ends. If you see `Volume reload skipped` in the logs, this is the reason.
+
+The server keeps the hash cache and the temporary files in `/cache/.comfyui-mcp` on the volume.
+
 ### Use Fewer Tokens
 
-The server has many tools, and their definitions use many tokens. To show only 3 tools that find and call the other tools, add `COMFYUI_MCP_TOOL_MODE=compact` to the secret.
+The server has many tools, and their definitions use many tokens. To show only 3 tools that find and call the other tools, add `COMFYUI_MCP_TOOL_MODE=compact` to the secret. The `volume_files` tool stays in the list.
 
 ### Long Jobs
 
