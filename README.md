@@ -222,7 +222,7 @@ The server adds the `volume_files` tool to the same MCP connection. You do not n
 | `list` | Shows the newest files of `input` or `output`. |
 | `hash` | Calculates the sha256 of one file on the server. |
 | `fetch` | Downloads a URL into `input`. It skips a file that has the same sha256. |
-| `status` | Shows the progress of a `fetch` job. |
+| `status` | Shows the progress of a `fetch` job. It also shows jobs from before a restart. |
 | `delete` | Deletes files for good. |
 | `empty_trash` | Deletes the `.cmcp-trash` folders for good. |
 
@@ -235,7 +235,15 @@ The `fetch` action works in these steps:
 
 The server calculates the hash of an existing file on the volume. You do not download that file. The server saves each hash with the size and the modification time of the file. It calculates the hash again only when the file changes.
 
-A `fetch` job stops if the container restarts. Start the job again. The server blocks URLs that point to private or local addresses.
+The `fetch` action continues after an interruption:
+
+- **Network error:** the server tries again up to 8 times in a row. Each time, it continues from the last saved byte with an HTTP `Range` request. A try that makes progress resets the count.
+- **Container stop:** the server saves the job and the downloaded data on the volume, in `/cache/.comfyui-mcp/fetch`. When the container starts again, it continues the jobs that were running. A stopped container does not start by itself. It starts at the next request to the server, for example `status`.
+- **Too many errors:** the job gets the state `error`. The data stays on the volume. Call `fetch` again with the same `url` and `name` to continue.
+- **Changed file:** the server sends `If-Range` with the saved `ETag` or date. If the file on the website changed, or the website does not support `Range`, the download starts again from the beginning.
+- **Check at the end:** the server calculates the sha256 of the complete file. If you gave `sha256`, it compares the two values. Give `sha256` for large files. Then an error in the data cannot stay unseen.
+
+The server keeps the state of a job for 3 days. This state includes the URL. If the URL has a secret, the secret is in the saved state. The server blocks URLs that point to private or local addresses.
 
 The `delete` and `empty_trash` actions change nothing unless `confirm` is `true`. Without `confirm`, they show what they would delete. Tell your agent to ask you before it sets `confirm` to `true`.
 

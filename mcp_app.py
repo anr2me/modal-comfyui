@@ -113,6 +113,8 @@ class ComfyMCP:
         import httpx
         from starlette.applications import Starlette
         from starlette.background import BackgroundTask
+        from contextlib import asynccontextmanager
+
         from starlette.requests import ClientDisconnect
         from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
         from starlette.routing import Route
@@ -283,7 +285,14 @@ class ComfyMCP:
                 return Response(status_code=499)
             return JSONResponse(body, status_code=status)
 
+        @asynccontextmanager
+        async def lifespan(_app):
+            # A container can stop at any time. Continue the downloads that it left.
+            await files.resume_pending()
+            yield
+
         return Starlette(
+            lifespan=lifespan,
             routes=[
                 Route("/mcp", mcp, methods=["GET", "POST", "DELETE"]),
                 Route("/mcp/{key}", mcp_url_key, methods=["GET", "POST", "DELETE"]),

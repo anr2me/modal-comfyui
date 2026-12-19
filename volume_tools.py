@@ -38,6 +38,11 @@ MAX_REDIRECTS = 5
 UPLOAD_CHUNK = 8 * 1024 * 1024
 UPLOAD_TTL = 3 * 86400  # remove an unfinished upload after 3 days
 COMMIT_EVERY = 64 * 1024 * 1024
+# Resumable fetch
+JOB_SAVE_EVERY = 4 * 1024 * 1024  # save the job after about each write to the part file
+MAX_FETCH_FAILURES = 8
+FETCH_CHUNK = 256 * 1024  # a small size, so data that arrived before an error is not held back
+MAX_FETCH_RESTARTS = 3
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 
 TOOL_DEFINITION = {
@@ -47,7 +52,8 @@ TOOL_DEFINITION = {
         "Actions: list (files of input or output); "
         "hash (sha256 of one file, calculated on the server); "
         "fetch (download a URL into input; skips a file that has the same sha256; "
-        "runs in the background, so use status to check it); "
+        "runs in the background and continues after an interruption, so use status to check it; "
+        "call fetch again with the same url and name to continue a stopped job); "
         "status (progress of fetch jobs); "
         "delete (PERMANENT delete of files; dry run unless confirm is true); "
         "empty_trash (PERMANENTLY remove the .cmcp-trash folders that get_image "
@@ -263,13 +269,15 @@ class VolumeFiles:
         self.roots = roots
         self.tmp_dir = state_dir / "tmp"
         self.upload_dir = state_dir / "uploads"
+        self.fetch_dir = state_dir / "fetch"
+        self._fetch_tasks: dict[str, asyncio.Task] = {}
+        self._resumed = False
         self._locks: dict[str, asyncio.Lock] = {}
         self.cache = HashCache(state_dir / "hashes.json")
         self._reload = reload
         self._commit = commit
         self.allow_private_urls = allow_private_urls
         self.jobs: OrderedDict[str, dict] = OrderedDict()
-        self._tasks: set[asyncio.Task] = set()
         self._client = None
 
     # ------------------------------------------------------------------ paths
@@ -667,13 +675,14 @@ class VolumeFiles:
                 "sha256": digest, "from_cache": cached}
 
     async def _status(self, args: dict):
+        await self.resume_pending()
         job_id = args.get("job_id")
         if job_id:
             job = self.jobs.get(job_id)
             if not job:
-                raise ToolError("Unknown job_id. The server forgets jobs when its container restarts.")
-            return job
-        return {"jobs": list(self.jobs.values())[-5:]}
+                raise ToolError("Unknown job_id. The server removes old jobs after 3 days.")
+            return self._public(job)
+        return {"jobs": [self._public(j) for j in list(self.jobs.values())[-5:]]}
 
     async def _delete(self, args: dict):
         root = args.get("root")
@@ -774,7 +783,58 @@ class VolumeFiles:
 
     # ----------------------------------------------------------------- fetch
 
+    def _fetch_paths(self, job_id: str) -> tuple[Path, Path]:
+        return self.fetch_dir / f"{job_id}.json", self.fetch_dir / f"{job_id}.part"
+
+    @staticmethod
+    def _public(job: dict) -> dict:
+        return {k: v for k, v in job.items() if not k.startswith("_")}
+
+    async def _save_job(self, job: dict) -> None:
+        job["updated"] = _iso(time.time())
+        await asyncio.to_thread(self._write_meta, self._fetch_paths(job["job_id"])[0], job)
+
+    def _purge_stale_fetch(self) -> None:
+        if not self.fetch_dir.is_dir():
+            return
+        cutoff = time.time() - UPLOAD_TTL
+        for entry in self.fetch_dir.iterdir():
+            try:
+                if entry.stat().st_mtime < cutoff:
+                    entry.unlink()
+            except OSError:
+                pass
+
+    async def resume_pending(self) -> None:
+        """Load the fetch jobs from the volume. Continue the jobs that were running."""
+        if self._resumed:
+            return
+        self._resumed = True
+        await asyncio.to_thread(self._purge_stale_fetch)
+        if not self.fetch_dir.is_dir():
+            return
+        jobs = []
+        for meta_path in self.fetch_dir.glob("*.json"):
+            job = self._read_meta(meta_path)
+            if job and isinstance(job.get("job_id"), str) and job.get("url") and job.get("name"):
+                jobs.append(job)
+        for job in sorted(jobs, key=lambda j: j.get("started", "")):
+            self.jobs.setdefault(job["job_id"], job)
+        while len(self.jobs) > MAX_JOBS:
+            self.jobs.popitem(last=False)
+        for job in jobs:
+            if job.get("state") in ("running", "verifying") and job["job_id"] not in self._fetch_tasks:
+                job["state"] = "running"
+                job["note"] = "Continued after a restart of the server."
+                self._start_fetch(job)
+
+    def _start_fetch(self, job: dict) -> None:
+        task = asyncio.create_task(self._run_fetch(job))
+        self._fetch_tasks[job["job_id"]] = task
+        task.add_done_callback(lambda _t, jid=job["job_id"]: self._fetch_tasks.pop(jid, None))
+
     async def _fetch(self, args: dict):
+        await self.resume_pending()
         url = args.get("url")
         if not isinstance(url, str) or not url:
             raise ToolError("fetch needs url.")
@@ -788,7 +848,10 @@ class VolumeFiles:
             if not _is_sha256(expected):
                 raise ToolError("sha256 must have 64 hex characters.")
         overwrite = args.get("overwrite") is True
-        await self._check_url(url)
+        try:
+            await self._check_url(url)
+        except RetryableError as exc:
+            raise ToolError(str(exc)) from exc
         await self._sync_view()
         if dest.exists() and not dest.is_file():
             raise ToolError(f"{rel} is a folder.")
@@ -797,64 +860,216 @@ class VolumeFiles:
             if old_hash == expected:
                 return {"status": "skipped", "reason": "The file exists and has this sha256. Nothing was downloaded.",
                         "name": rel, "sha256": old_hash}
-        job = {"job_id": "j" + uuid.uuid4().hex[:8], "state": "running", "name": rel,
-               "url": url, "bytes": 0, "total_bytes": None, "started": _iso(time.time())}
-        self.jobs[job["job_id"]] = job
+        # The same url and name give the same job. This is how a stopped job continues.
+        job_id = "j" + hashlib.sha256(f"{url}\n{rel}".encode()).hexdigest()[:16]
+        meta_path, part = self._fetch_paths(job_id)
+        if job_id in self._fetch_tasks:
+            job = self.jobs[job_id]
+            return {"status": "running", "job_id": job_id, "bytes": job.get("bytes", 0),
+                    "note": "This download is running. Use action:status to see the progress."}
+        old = self.jobs.get(job_id) or self._read_meta(meta_path)
+        resumable = bool(old and old.get("url") == url and old.get("state") in ("running", "verifying", "error")
+                         and old.get("_resumable", True) and part.exists())
+        if resumable:
+            job = old
+            job.pop("error", None)
+            job.pop("note", None)
+            job.update(state="running", _expected=expected, _overwrite=overwrite)
+        else:
+            self._drop_upload(meta_path, part)
+            job = {"job_id": job_id, "state": "running", "name": rel, "url": url, "bytes": 0,
+                   "total_bytes": None, "started": _iso(time.time()),
+                   "_expected": expected, "_overwrite": overwrite, "_resumable": True}
+        self.jobs[job_id] = job
+        self.jobs.move_to_end(job_id)
         while len(self.jobs) > MAX_JOBS:
             self.jobs.popitem(last=False)
-        task = asyncio.create_task(self._run_fetch(job, url, rel, dest, expected, overwrite))
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
-        return {"status": "started", "job_id": job["job_id"], "name": rel,
-                "note": "Use action:status with this job_id to see the result."}
+        self.fetch_dir.mkdir(parents=True, exist_ok=True)
+        await self._save_job(job)
+        self._start_fetch(job)
+        return {"status": "continued" if resumable and job["bytes"] else "started", "job_id": job_id,
+                "bytes": job["bytes"], "note": "Use action:status with this job_id to see the result."}
 
-    async def _run_fetch(self, job, url, rel, dest: Path, expected, overwrite) -> None:
-        temp = None
+    async def _run_fetch(self, job: dict) -> None:
+        import httpx
+
+        _meta, part = self._fetch_paths(job["job_id"])
+        failures = restarts = 0
         try:
-            existing = dest.is_file()
-            async with self._open_stream(url) as response:
-                length = response.headers.get("content-length")
-                job["total_bytes"] = int(length) if length and length.isdigit() else None
-                if existing and not overwrite and job["total_bytes"] is not None \
-                        and job["total_bytes"] != dest.stat().st_size:
-                    job.update(state="done", result="kept_existing_different",
-                               note="The file exists and the size is different. Nothing was changed. Use overwrite:true to replace it.")
-                    return
-                temp, digest, size = await self._spool(
-                    response.aiter_bytes(CHUNK), lambda n: job.__setitem__("bytes", n))
-            if expected and digest != expected:
-                temp.unlink(missing_ok=True)
-                job.update(state="error", error=f"sha256 mismatch. Expected {expected}, got {digest}.")
-                return
-            if existing:
-                old_hash, _cached = await self._hash("input", rel, dest)
-                if old_hash == digest:
-                    temp.unlink(missing_ok=True)
-                    job.update(state="done", result="skipped", sha256=digest,
-                               note="The file already has this content. It was not changed.")
-                    return
-                if not overwrite:
-                    temp.unlink(missing_ok=True)
-                    job.update(state="done", result="kept_existing_different", sha256=digest,
-                               note="The file exists with other content. Nothing was changed. Use overwrite:true to replace it.")
-                    return
-            await asyncio.to_thread(_move_into_place, temp, dest)
-            temp = None
-            self._remember("input", rel, dest, digest)
-            warning = await self._commit_changes()
-            job.update(state="done", result="replaced" if existing else "created",
-                       size=size, sha256=digest)
-            if warning:
-                job["warning"] = warning
+            while True:
+                before = job["bytes"]
+                try:
+                    outcome = await self._download_once(job, part)
+                except (RetryableError, httpx.HTTPError) as exc:
+                    if job["bytes"] > before:
+                        failures = 0  # the attempt made progress
+                    failures += 1
+                    if failures > MAX_FETCH_FAILURES:
+                        job.update(state="error", error=f"The download stopped: {exc!r}. "
+                                   "The data is kept. Call fetch again with the same url and name to continue.")
+                        await self._save_job(job)
+                        return
+                    job["note"] = f"Connection problem ({exc!r}). Trying again ({failures})."
+                    await self._save_job(job)
+                    await asyncio.sleep(min(60, 2 ** failures))
+                    continue
+                if outcome == "restart":
+                    restarts += 1
+                    if restarts > MAX_FETCH_RESTARTS:
+                        raise ToolError("The server does not give the same file twice. Try again later.")
+                    continue
+                break
+            if outcome == "complete":
+                await self._finish_fetch(job, part)
         except ToolError as exc:
-            job.update(state="error", error=str(exc))
+            part.unlink(missing_ok=True)
+            job.update(state="error", error=str(exc), _resumable=False)
+        except asyncio.CancelledError:
+            raise  # the container stops. The job continues at the next start.
         except Exception as exc:
             print(f"volume_files: fetch failed: {exc!r}")
-            job.update(state="error", error=f"Download failed: {exc!r}")
+            part.unlink(missing_ok=True)
+            job.update(state="error", error=f"Download failed: {exc!r}", _resumable=False)
         finally:
-            if temp is not None:
-                temp.unlink(missing_ok=True)
-            job["finished"] = _iso(time.time())
+            if job.get("state") in ("done", "error"):
+                job["finished"] = _iso(time.time())
+                try:
+                    await self._save_job(job)
+                except Exception as exc:
+                    print(f"volume_files: job state not saved: {exc!r}")
+
+    async def _download_once(self, job: dict, part: Path) -> str:
+        """One HTTP request. It continues from the confirmed offset with a Range header."""
+        _b, dest, rel = self._resolve("input", job["name"])
+        overwrite = job.get("_overwrite", False)
+        part.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            on_disk = part.stat().st_size
+        except OSError:
+            on_disk = 0
+        offset = max(0, min(int(job.get("bytes", 0)), on_disk))  # bytes after it can come from a crash
+        if offset > 0 and job.get("total_bytes") == offset:
+            return "complete"  # all data is here. Only the check of the file is left.
+        headers = {}
+        if offset > 0:
+            headers["range"] = f"bytes={offset}-"
+            validator = job.get("_etag") or job.get("_last_modified")
+            if validator:
+                headers["if-range"] = validator  # a changed file gives a full answer
+        async with self._open_stream(job["url"], headers) as response:
+            code = response.status_code
+            if code == 416:
+                total = _range_total(response.headers.get("content-range"))
+                if offset > 0 and total == offset:
+                    job["bytes"] = offset
+                    return "complete"
+                await self._reset_part(job, part)
+                return "restart"
+            if code == 206:
+                start, total = _range_parts(response.headers.get("content-range"))
+                if start != offset:
+                    await self._reset_part(job, part)
+                    return "restart"
+            else:
+                if offset > 0:  # no range support, or the file changed: the answer has the whole file
+                    offset = 0
+                    job["bytes"] = 0
+                length = response.headers.get("content-length")
+                total = int(length) if length and length.isdigit() else None
+            job["total_bytes"] = total
+            if code == 200:  # a full answer: remember the validators of this version of the file
+                job["_etag"] = response.headers.get("etag")
+                job["_last_modified"] = response.headers.get("last-modified")
+            existing = dest.stat().st_size if dest.is_file() else None
+            if offset == 0 and existing is not None and not overwrite and total is not None and total != existing:
+                part.unlink(missing_ok=True)
+                job.update(state="done", result="kept_existing_different", bytes=0,
+                           note="The file exists and the size is different. Nothing was changed. Use overwrite:true to replace it.")
+                return "kept"
+            mode = "r+b" if part.exists() else "wb"
+            written = 0
+            buffer = bytearray()
+            last_save = last_commit = offset
+            handle = open(part, mode)
+            try:
+                handle.seek(offset)
+                handle.truncate()
+                try:
+                    async for chunk in response.aiter_bytes(FETCH_CHUNK):
+                        buffer += chunk
+                        if len(buffer) >= FLUSH:
+                            data = bytes(buffer)
+                            buffer.clear()
+                            await asyncio.to_thread(handle.write, data)
+                            written += len(data)
+                            job["bytes"] = offset + written
+                            if job["bytes"] - last_save >= JOB_SAVE_EVERY:
+                                last_save = job["bytes"]
+                                await self._save_job(job)
+                            if job["bytes"] - last_commit >= COMMIT_EVERY:
+                                last_commit = job["bytes"]
+                                await self._commit_changes()  # keep the part file if the container stops
+                except BaseException:
+                    # The data that arrived is a correct start of the file. Keep it.
+                    if buffer:
+                        handle.write(bytes(buffer))
+                        handle.flush()
+                        written += len(buffer)
+                        job["bytes"] = offset + written
+                        buffer.clear()
+                    raise
+                if buffer:
+                    data = bytes(buffer)
+                    buffer.clear()
+                    await asyncio.to_thread(handle.write, data)
+                    written += len(data)
+                    job["bytes"] = offset + written
+                await asyncio.to_thread(handle.flush)
+            finally:
+                handle.close()
+        await self._save_job(job)
+        if total is not None and job["bytes"] != total:
+            raise RetryableError(f"The server closed the connection after {job['bytes']} of {total} bytes")
+        return "complete"
+
+    async def _reset_part(self, job: dict, part: Path) -> None:
+        part.unlink(missing_ok=True)
+        job["bytes"] = 0
+        job["_etag"] = job["_last_modified"] = None
+        await self._save_job(job)
+
+    async def _finish_fetch(self, job: dict, part: Path) -> None:
+        _b, dest, rel = self._resolve("input", job["name"])
+        job.update(state="verifying", note="Checking the sha256 of the complete file.")
+        await self._save_job(job)
+        digest = await asyncio.to_thread(sha256_file, part)
+        size = part.stat().st_size
+        expected = job.get("_expected")
+        job.pop("note", None)
+        if expected and digest != expected:
+            part.unlink(missing_ok=True)
+            job.update(state="error", _resumable=False,
+                       error=f"sha256 mismatch. Expected {expected}, got {digest}. The data was removed.")
+            return
+        existing = dest.is_file()
+        if existing:
+            old_hash, _cached = await self._hash("input", rel, dest)
+            if old_hash == digest:
+                part.unlink(missing_ok=True)
+                job.update(state="done", result="skipped", sha256=digest, size=size,
+                           note="The file already has this content. It was not changed.")
+                return
+            if not job.get("_overwrite", False):
+                part.unlink(missing_ok=True)
+                job.update(state="done", result="kept_existing_different", sha256=digest, size=size,
+                           note="The file exists with other content. Nothing was changed. Use overwrite:true to replace it.")
+                return
+        await asyncio.to_thread(_move_into_place, part, dest)
+        self._remember("input", rel, dest, digest)
+        warning = await self._commit_changes()
+        job.update(state="done", result="replaced" if existing else "created", size=size, sha256=digest)
+        if warning:
+            job["warning"] = warning
 
     def _http(self):
         if self._client is None:
@@ -864,8 +1079,8 @@ class VolumeFiles:
                 timeout=httpx.Timeout(30.0, read=120.0), follow_redirects=False)
         return self._client
 
-    def _open_stream(self, url: str):
-        return _RedirectStream(self, url)
+    def _open_stream(self, url: str, headers: dict | None = None):
+        return _RedirectStream(self, url, headers or {})
 
     async def _check_url(self, url: str) -> None:
         parts = urlsplit(url)
@@ -878,7 +1093,7 @@ class VolumeFiles:
             infos = await asyncio.get_running_loop().getaddrinfo(
                 parts.hostname, port, type=socket.SOCK_STREAM)
         except OSError as exc:
-            raise ToolError(f"Can not resolve the host: {exc}") from exc
+            raise RetryableError(f"Can not resolve the host: {exc}") from exc
         # This check runs before the request. A DNS answer could change
         # between the two steps. The server holds no secret that the URL can
         # reach, except the comfyui-mcp port on localhost, which this check blocks.
@@ -890,12 +1105,29 @@ class VolumeFiles:
                 raise ToolError("The URL points to a private or local address. This is not allowed.")
 
 
+class RetryableError(Exception):
+    """A problem that can go away: a network error, or HTTP 408, 429 or 5xx."""
+
+
+def _range_parts(value: str | None) -> tuple[int | None, int | None]:
+    # "bytes 100-199/1000" -> (100, 1000)
+    m = re.match(r"^\s*bytes\s+(\d+)-\d+/(\d+|\*)\s*$", value or "")
+    return (int(m.group(1)), int(m.group(2)) if m.group(2).isdigit() else None) if m else (None, None)
+
+
+def _range_total(value: str | None) -> int | None:
+    # "bytes */1000" -> 1000
+    m = re.match(r"^\s*bytes\s+\*/(\d+)\s*$", value or "")
+    return int(m.group(1)) if m else None
+
+
 class _RedirectStream:
     """Open a GET stream. Check each redirect target before the request."""
 
-    def __init__(self, files: VolumeFiles, url: str):
+    def __init__(self, files: VolumeFiles, url: str, headers: dict):
         self.files = files
         self.url = url
+        self.headers = headers
         self.response = None
 
     async def __aenter__(self):
@@ -903,14 +1135,16 @@ class _RedirectStream:
         url = self.url
         for _ in range(MAX_REDIRECTS + 1):
             await self.files._check_url(url)
-            response = await client.send(client.build_request("GET", url), stream=True)
+            response = await client.send(client.build_request("GET", url, headers=self.headers), stream=True)
             if response.status_code in (301, 302, 303, 307, 308) and response.headers.get("location"):
                 await response.aclose()
                 url = urljoin(url, response.headers["location"])
                 continue
-            if response.status_code != 200:
-                code = response.status_code
+            code = response.status_code
+            if code not in (200, 206, 416):
                 await response.aclose()
+                if code in (408, 429) or code >= 500:
+                    raise RetryableError(f"The server answered HTTP {code}")
                 raise ToolError(f"The download failed. The server answered HTTP {code}.")
             self.response = response
             return response
