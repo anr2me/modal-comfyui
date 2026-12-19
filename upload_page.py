@@ -42,6 +42,11 @@ _PAGE = """<!doctype html>
   .st { font-size:13px; color:var(--muted); margin-top:2px; }
   .st.ok { color:var(--ok); } .st.warn { color:var(--warn); } .st.err { color:var(--err); }
   progress { width:100%; height:6px; margin-top:6px; }
+  .pend { display:flex; gap:10px; align-items:center; border-top:1px solid var(--line); padding:8px 0; }
+  .pend .name { flex:1; }
+  button.x { flex:none; padding:6px 12px; font-size:14px; background:transparent; color:var(--err); border:1px solid var(--err); }
+  #sum { font-size:13px; color:var(--muted); margin-top:8px; }
+  h2 { font-size:16px; margin:18px 0 0; }
 </style>
 </head>
 <body>
@@ -63,6 +68,14 @@ _PAGE = """<!doctype html>
 <input id="dir" type="file" webkitdirectory multiple hidden>
 
 <div id="note"></div>
+
+<div id="pending"></div>
+<div id="sum"></div>
+<div class="row">
+  <button id="go" disabled>Upload</button>
+  <button id="clear" class="alt" disabled>Clear list</button>
+</div>
+
 <div id="list"></div>
 
 <script src="__HASH_URL__" integrity="__HASH_SRI__" crossorigin="anonymous"></script>
@@ -77,7 +90,7 @@ try { $('token').value = localStorage.getItem('cmcp-token') || ''; $('sub').valu
 
 const hasHash = typeof hashwasm !== 'undefined' && hashwasm.createSHA256;
 $('note').textContent = hasHash
-  ? 'Keep this page open during the upload. If it stops, select the same files again to continue. A file is not sent if the server has the same file.'
+  ? 'Pick files, check the list, then tap Upload. Keep this page open during the upload. If it stops, select the same files again to continue. A file is not sent if the server has the same file.'
   : 'The hash tool did not load. The page cannot compare hashes before it sends a file. The server still checks the content after the upload.';
 
 function fmt(n) {
@@ -227,29 +240,65 @@ async function uploadOne(file, token, sub, overwrite) {
   row.done();
 }
 
-const queue = [];
-async function run(fileList) {
-  const files = Array.from(fileList);
-  if (!files.length) return;
-  if (busy) { queue.push(...files); return; }  // the running loop takes these files
+const pending = [];
+const relOf = (f) => f.webkitRelativePath || f.name;
+const subVal = () => $('sub').value.trim().replace(/^\\/+|\\/+$/g, '');
+
+function renderPending() {
+  const box = $('pending');
+  box.textContent = '';
+  const sub = subVal();
+  let total = 0;
+  pending.forEach((f, i) => {
+    total += f.size;
+    const el = document.createElement('div'); el.className = 'pend';
+    const n = document.createElement('div'); n.className = 'name';
+    n.textContent = 'input/' + (sub ? sub + '/' : '') + relOf(f) + ' (' + fmt(f.size) + ')';
+    const x = document.createElement('button'); x.className = 'x'; x.textContent = 'Remove';
+    x.onclick = () => { pending.splice(i, 1); renderPending(); };
+    el.append(n, x); box.append(el);
+  });
+  $('sum').textContent = pending.length ? pending.length + ' file(s), ' + fmt(total) + ' in total' : '';
+  $('go').textContent = pending.length ? 'Upload ' + pending.length + (pending.length === 1 ? ' file' : ' files') : 'Upload';
+  $('go').disabled = busy || !pending.length;
+  $('clear').disabled = !pending.length;
+}
+
+function addFiles(fileList) {
+  const known = new Set(pending.map((f) => relOf(f) + '|' + f.size + '|' + f.lastModified));
+  for (const f of Array.from(fileList)) {
+    const k = relOf(f) + '|' + f.size + '|' + f.lastModified;
+    if (!known.has(k)) { known.add(k); pending.push(f); }
+  }
+  renderPending();
+}
+
+async function startUpload() {
+  if (busy || !pending.length) return;
   const token = $('token').value.trim();
   if (!token) { alert('Enter the MCP token first.'); return; }
-  const sub = $('sub').value.trim().replace(/^\\/+|\\/+$/g, '');
+  const sub = subVal();
   try { localStorage.setItem('cmcp-token', token); localStorage.setItem('cmcp-sub', sub); } catch (e) {}
   busy = true;
-  queue.push(...files);
+  const batch = pending.splice(0);  // files that you pick during the upload stay in the list
+  renderPending();
   let lock = null;
   try { lock = await navigator.wakeLock.request('screen'); } catch (e) {}
-  while (queue.length) await uploadOne(queue.shift(), token, sub, $('over').checked);
+  for (const f of batch) await uploadOne(f, token, sub, $('over').checked);
   try { if (lock) await lock.release(); } catch (e) {}
   busy = false;
+  renderPending();
 }
 
 $('pickFiles').onclick = () => $('files').click();
 $('pickDir').onclick = () => $('dir').click();
 for (const id of ['files', 'dir']) {
-  $(id).onchange = async () => { const l = $(id).files; await run(l); $(id).value = ''; };
+  $(id).onchange = () => { const picked = Array.from($(id).files); $(id).value = ''; addFiles(picked); };
 }
+$('go').onclick = startUpload;
+$('clear').onclick = () => { pending.length = 0; renderPending(); };
+$('sub').oninput = renderPending;
+renderPending();
 </script>
 </body>
 </html>

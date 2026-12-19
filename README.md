@@ -278,7 +278,8 @@ https://YOUR-MCP-URL/upload/YOUR_FILE_KEY
 1. Enter your MCP token. The page saves it in the browser of your phone.
 2. Optional: enter a subfolder.
 3. Tap **Choose files** and select one or more files. To select a whole folder, tap **Choose folder**. Some mobile browsers do not support this. The page keeps the folder structure.
-4. The upload starts when you select the files. If you select more files during an upload, the page adds them to the queue.
+4. Check the list. Each line shows the target path in the `input` folder. Tap **Remove** to take one file out of the list. Tap **Clear list** to remove all files. The page does not add the same file twice.
+5. Tap **Upload**. The page uploads the files in the list. If you pick more files during an upload, they wait in the list for the next upload.
 
 For each file, the page does these steps:
 
@@ -292,7 +293,7 @@ Keep the page open until the upload is complete. The page asks the screen to sta
 
 If the network fails, the page tries again by itself. It waits for the network to return. After 12 failures in a row, it stops.
 
-If the page closes or you must stop, select the same file again. The page shows `Continuing from` and a size. It sends only the part that the server does not have. The file must be the same. The page uses the file name, the size and the hash to find the unfinished upload.
+If the page closes or you must stop, select the same file again and tap **Upload**. The page shows `Continuing from` and a size. It sends only the part that the server does not have. The file must be the same. The page uses the file name, the size and the hash to find the unfinished upload.
 
 The server keeps the parts of an unfinished upload in `/cache/.comfyui-mcp/uploads` on the volume. It removes an unfinished upload after 3 days. The server ignores any data after the last part that it confirmed, for example data from a crash.
 
