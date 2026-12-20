@@ -132,6 +132,8 @@ MODAL_USE_AUTH=True
 You can access ComfyUI from the provided persistent URL when successfully deployed.  
 You will need to create a Modal's Proxy Token (from Settings) when using `MODAL_USE_AUTH`.
 
+_**Note:** You can use `Cloudflare Workers` to access endpoint protected with Auth Key using a browser._
+
 ## MCP Server
 
 `mcp_app.py` deploys [`comfyui-mcp`](https://github.com/artokun/comfyui-mcp) as a remote MCP server. An AI agent can then run your workflows on `ComfyGPU`. The server uses a CPU-only container. It also gives you links to your output files. It can add and delete files on the volume without the GPU container.
