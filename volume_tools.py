@@ -116,7 +116,11 @@ TOOL_DEFINITION = {
             },
             "older_than_days": {
                 "type": "number",
-                "description": "empty_trash: only trash folders older than this many days.",
+                "default": 0,
+                "description": (
+                    "empty_trash: remove only the files that were moved to the trash "
+                    "more than this many days ago. Default 0 (all files in the trash)."
+                ),
             },
         },
         "required": ["action"],

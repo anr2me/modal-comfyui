@@ -226,7 +226,7 @@ The server adds the `volume_files` tool to the same MCP connection. You do not n
 | `fetch` | Downloads a URL into `input`. It skips a file that has the same sha256. |
 | `status` | Shows the progress of a `fetch` job. It also shows jobs from before a restart. |
 | `delete` | Deletes files for good. |
-| `empty_trash` | Deletes the `.cmcp-trash` folders for good. |
+| `empty_trash` | Deletes the `.cmcp-trash` folders for good. Use `older_than_days` to keep recent files. |
 
 The `fetch` action works in these steps:
 
@@ -250,6 +250,8 @@ The server keeps the state of a job for 3 days. This state includes the URL. If 
 The `delete` and `empty_trash` actions change nothing unless `confirm` is `true`. Without `confirm`, they show what they would delete. Tell your agent to ask you before it sets `confirm` to `true`.
 
 **Note:** The `trash_outputs` action of `get_image` does not free space. It moves files to `<folder>/.cmcp-trash/` on the same volume. It also needs the ComfyUI panel, so it uses the GPU container. `comfyui-mcp` does not let the agent empty the trash. Use `empty_trash` to free the space. This action replaces the step in the Media tab of the panel.
+
+The `empty_trash` action has the `older_than_days` option. The default is `0`. With `0`, the action deletes all files in the trash immediately, if `confirm` is `true`. With a larger number, the action deletes only the files that you moved to the trash more than that number of days ago. The server does not use the date when the file was made. It uses the modification time of each folder in `.cmcp-trash`.
 
 #### Upload a File
 
