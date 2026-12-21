@@ -280,11 +280,13 @@ def _purge_old_files(folder: Path, ttl: float) -> int:
 
 
 def purge_expired(roots: dict[str, Path], state_dir: Path) -> dict:
-    """Remove unfinished uploads, old fetch jobs and old trash. For the daily cron."""
+    """Remove unfinished uploads, temporary files, old fetch jobs and old trash."""
     result = {
         "upload_files": _purge_old_files(state_dir / "uploads", UPLOAD_TTL),
         "fetch_files": _purge_old_files(state_dir / "fetch", UPLOAD_TTL),
         "trash_folders": 0,
+        # A stopped container can leave a part of a direct upload here.
+        "tmp_files": _purge_old_files(state_dir / "tmp", UPLOAD_TTL),
     }
     for root in roots.values():
         for item in _scan_trash(root.resolve() / TRASH_NAME, TRASH_TTL):

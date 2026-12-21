@@ -258,6 +258,7 @@ The MCP app has a Modal cron job, `cleanup`. It runs each day at 00:00 UTC. It d
 | Item | Age when the job deletes it |
 | --- | --- |
 | Unfinished uploads | More than 3 days since the last write. |
+| Temporary files of direct uploads in `/cache/.comfyui-mcp/tmp` | More than 3 days since the last write. |
 | `fetch` job states and partial downloads | More than 3 days since the last write. |
 | Trash in `input` and `output` | More than 3 days since you moved it to the trash. |
 
