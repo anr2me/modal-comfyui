@@ -251,7 +251,23 @@ The `delete` and `empty_trash` actions change nothing unless `confirm` is `true`
 
 **Note:** The `trash_outputs` action of `get_image` does not free space. It moves files to `<folder>/.cmcp-trash/` on the same volume. It also needs the ComfyUI panel, so it uses the GPU container. `comfyui-mcp` does not let the agent empty the trash. Use `empty_trash` to free the space. This action replaces the step in the Media tab of the panel.
 
-The `empty_trash` action has the `older_than_days` option. The default is `0`. With `0`, the action deletes all files in the trash immediately, if `confirm` is `true`. With a larger number, the action deletes only the files that you moved to the trash more than that number of days ago. The server does not use the date when the file was made. It uses the modification time of each folder in `.cmcp-trash`.
+##### Keep Recent Files in the Trash
+
+Use `older_than_days` with the `empty_trash` action. It sets the minimum time that a file must be in the trash before the server deletes it.
+
+| `older_than_days` | Files that the server deletes |
+| --- | --- |
+| Not set, or `0` (default) | All files in the trash, immediately. |
+| `1` | Files that you moved to the trash more than 1 day ago. |
+| `7` | Files that you moved to the trash more than 7 days ago. |
+
+For example, this request deletes the files that are in the trash for more than 7 days:
+
+```json
+{"action": "empty_trash", "older_than_days": 7, "confirm": true}
+```
+
+**Note:** The server counts the days from the time when you moved the file to the trash. It does not use the date when the file was made. To find this time, it reads the modification time of each folder in `.cmcp-trash`.
 
 #### Upload a File
 
