@@ -305,7 +305,7 @@ If the network fails, the page tries again by itself. It waits for the network t
 
 If the page closes or you must stop, select the same file again and tap **Upload**. The page shows `Continuing from` and a size. It sends only the part that the server does not have. The file must be the same. The page uses the file name, the size and the hash to find the unfinished upload.
 
-The server keeps the parts of an unfinished upload in `/cache/.comfyui-mcp/uploads` on the volume. It removes an unfinished upload after 3 days. The server ignores any data after the last part that it confirmed, for example data from a crash.
+The server keeps the parts of an unfinished upload in `/cache/.comfyui-mcp/uploads` on the volume. It removes an unfinished upload after 3 days since the last write. The server ignores any data after the last part that it confirmed, for example data from a crash.
 
 ##### Technical Details
 
