@@ -251,6 +251,20 @@ The `delete` and `empty_trash` actions change nothing unless `confirm` is `true`
 
 **Note:** The `trash_outputs` action of `get_image` does not free space. It moves files to `<folder>/.cmcp-trash/` on the same volume. It also needs the ComfyUI panel, so it uses the GPU container. `comfyui-mcp` does not let the agent empty the trash. Use `empty_trash` to free the space. This action replaces the step in the Media tab of the panel.
 
+##### Daily Cleanup
+
+The MCP app has a Modal cron job, `cleanup`. It runs each day at 00:00 UTC. It does not use the GPU container. It deletes these items for good, without `confirm`:
+
+| Item | Age when the job deletes it |
+| --- | --- |
+| Unfinished uploads | More than 3 days since the last write. |
+| `fetch` job states and partial downloads | More than 3 days since the last write. |
+| Trash in `input` and `output` | More than 3 days since you moved it to the trash. |
+
+The job runs one time each day. Thus, an item can stay for almost 4 days. The job does not delete other files in `input` and `output`.
+
+To start the job after `modal deploy mcp_app.py`, you do not need to do other steps. You can see its log in the Modal dashboard.
+
 ##### Keep Recent Files in the Trash
 
 Use `older_than_days` with the `empty_trash` action. It sets the minimum time that a file must be in the trash before the server deletes it.
@@ -259,12 +273,12 @@ Use `older_than_days` with the `empty_trash` action. It sets the minimum time th
 | --- | --- |
 | Not set, or `0` (default) | All files in the trash, immediately. |
 | `1` | Files that you moved to the trash more than 1 day ago. |
-| `7` | Files that you moved to the trash more than 7 days ago. |
+| `2` | Files that you moved to the trash more than 2 days ago. |
 
-For example, this request deletes the files that are in the trash for more than 7 days:
+For example, this request deletes the files that are in the trash for more than 1 day:
 
 ```json
-{"action": "empty_trash", "older_than_days": 7, "confirm": true}
+{"action": "empty_trash", "older_than_days": 1, "confirm": true}
 ```
 
 **Note:** The server counts the days from the time when you moved the file to the trash. It does not use the date when the file was made. To find this time, it reads the modification time of each folder in `.cmcp-trash`.

@@ -14,7 +14,14 @@ from pathlib import Path
 
 import modal
 from upload_page import CSP, PAGE
-from volume_tools import TOOL_NAME, ToolError, VolumeFiles, add_tool_to_tools_list, parse_rpc
+from volume_tools import (
+    TOOL_NAME,
+    ToolError,
+    VolumeFiles,
+    add_tool_to_tools_list,
+    parse_rpc,
+    purge_expired,
+)
 
 # Read on your machine at deploy time, when Modal builds the image.
 MCP_VERSION = os.getenv("MCP_VERSION") or "latest"
@@ -57,6 +64,21 @@ vol = modal.Volume.from_name("hf-hub-cache", create_if_missing=True, version=2)
 
 def read_env() -> tuple:
     return tuple(os.environ.get(key) for key in ENV_KEYS)
+
+
+# Runs each day at 00:00 UTC. It does not use the GPU.
+@app.function(
+    schedule=modal.Cron("0 0 * * *"),
+    volumes={"/cache": vol},
+    cpu=0.125,
+    memory=128,
+    timeout=600,
+)
+def cleanup():
+    vol.reload()  # A warm container can have an old view of the volume.
+    result = purge_expired({"input": INPUT_DIR, "output": OUTPUT_DIR}, STATE_DIR)
+    vol.commit()
+    print(f"cleanup: removed {result}")
 
 
 @app.cls(

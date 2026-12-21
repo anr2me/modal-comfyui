@@ -37,6 +37,7 @@ MAX_REDIRECTS = 5
 # Resumable uploads
 UPLOAD_CHUNK = 8 * 1024 * 1024
 UPLOAD_TTL = 3 * 86400  # remove an unfinished upload after 3 days
+TRASH_TTL = 3 * 86400  # the daily cleanup removes older trash
 COMMIT_EVERY = 64 * 1024 * 1024
 # Resumable fetch
 JOB_SAVE_EVERY = 4 * 1024 * 1024  # save the job after about each write to the part file
@@ -58,6 +59,7 @@ TOOL_DEFINITION = {
         "delete (PERMANENT delete of files; dry run unless confirm is true); "
         "empty_trash (PERMANENTLY remove the .cmcp-trash folders that get_image "
         "trash_outputs fills; dry run unless confirm is true). "
+        "A daily job removes trash that is older than 3 days. "
         "Ask the user before you set confirm to true."
     ),
     "inputSchema": {
@@ -259,6 +261,39 @@ def _scan_trash(trash: Path, min_age_s: float) -> list[dict]:
              "modified": _iso(modified), "_path": stamp}
         )
     return items
+
+
+def _purge_old_files(folder: Path, ttl: float) -> int:
+    """Remove the files in `folder` that did not change for `ttl` seconds."""
+    removed = 0
+    if not folder.is_dir():
+        return removed
+    cutoff = time.time() - ttl
+    for entry in folder.iterdir():
+        try:
+            if entry.stat().st_mtime < cutoff:
+                entry.unlink()
+                removed += 1
+        except OSError as exc:
+            print(f"volume_files: not removed: {entry}: {exc!r}")
+    return removed
+
+
+def purge_expired(roots: dict[str, Path], state_dir: Path) -> dict:
+    """Remove unfinished uploads, old fetch jobs and old trash. For the daily cron."""
+    result = {
+        "upload_files": _purge_old_files(state_dir / "uploads", UPLOAD_TTL),
+        "fetch_files": _purge_old_files(state_dir / "fetch", UPLOAD_TTL),
+        "trash_folders": 0,
+    }
+    for root in roots.values():
+        for item in _scan_trash(root.resolve() / TRASH_NAME, TRASH_TTL):
+            try:
+                shutil.rmtree(item["_path"])
+                result["trash_folders"] += 1
+            except OSError as exc:
+                print(f"volume_files: not removed: {item['_path']}: {exc!r}")
+    return result
 
 
 class VolumeFiles:
