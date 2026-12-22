@@ -266,6 +266,20 @@ The job runs one time each day. Thus, an item can stay for almost 4 days. The jo
 
 To start the job after `modal deploy mcp_app.py`, you do not need to do other steps. You can see its log in the Modal dashboard.
 
+##### Request Log
+
+The server writes one log line for each request to the MCP endpoint. Use the log to find why the container started. For example:
+
+```
+mcp: POST rpc='tools/call' tool='volume_files' agent='example-client/1.0'
+```
+
+- `rpc` is the MCP method. `initialize` and `tools/list` show that a client connected. `tools/call` shows that a client used a tool.
+- `tool` is the name of the tool. It shows only for `tools/call`.
+- `agent` is the name that the client sends.
+
+The log does not include the arguments of the tool, the token, or the URL key.
+
 ##### Keep Recent Files in the Trash
 
 Use `older_than_days` with the `empty_trash` action. It sets the minimum time that a file must be in the trash before the server deletes it.

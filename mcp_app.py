@@ -19,6 +19,7 @@ from volume_tools import (
     ToolError,
     VolumeFiles,
     add_tool_to_tools_list,
+    describe_rpc,
     parse_rpc,
     purge_expired,
 )
@@ -191,6 +192,9 @@ class ComfyMCP:
             message = parse_rpc(body) if request.method == "POST" else None
             method = message.get("method") if message else None
             params = message.get("params") if message else None
+            detail = describe_rpc(body) if request.method == "POST" else ""
+            agent = request.headers.get("user-agent", "")[:120]
+            print(f"mcp: {request.method} {detail} agent={agent!r}", flush=True)
 
             if method == "tools/call" and isinstance(params, dict) and params.get("name") == TOOL_NAME:
                 # This call does not reach comfyui-mcp, so check the token here.

@@ -1208,6 +1208,30 @@ def parse_rpc(body: bytes) -> dict | None:
     return message if isinstance(message, dict) else None
 
 
+def describe_rpc(body: bytes) -> str:
+    """Names of the JSON-RPC methods and tools in a request, for the log.
+
+    Do not add the arguments: they can hold private data.
+    """
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return "rpc=unreadable"
+    parts = []
+    for message in data if isinstance(data, list) else [data]:
+        if not isinstance(message, dict):
+            parts.append("rpc=unreadable")
+            continue
+        method = message.get("method")
+        # repr stops a client from adding false lines to the log.
+        text = f"rpc={str(method)[:80]!r}" if method else "rpc=response"
+        params = message.get("params")
+        if method == "tools/call" and isinstance(params, dict):
+            text += f" tool={str(params.get('name'))[:80]!r}"
+        parts.append(text)
+    return ", ".join(parts[:10])
+
+
 def _add_tool(message) -> bool:
     result = message.get("result") if isinstance(message, dict) else None
     tools = result.get("tools") if isinstance(result, dict) else None
