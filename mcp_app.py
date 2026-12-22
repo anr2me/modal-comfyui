@@ -73,6 +73,7 @@ def read_env() -> tuple:
     cpu=0.125,
     memory=128,
     timeout=600,
+    enable_memory_snapshot=True,
 )
 def cleanup():
     vol.reload()  # A warm container can have an old view of the volume.
