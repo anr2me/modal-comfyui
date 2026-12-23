@@ -74,8 +74,11 @@ def read_env() -> tuple:
     cpu=0.125,
     memory=128,
     timeout=600,
+    max_containers=1,
+    scaledown_window=7,
     enable_memory_snapshot=True,
 )
+@modal.concurrent(max_inputs=10)
 def cleanup():
     vol.reload()  # A warm container can have an old view of the volume.
     result = purge_expired({"input": INPUT_DIR, "output": OUTPUT_DIR}, STATE_DIR)
