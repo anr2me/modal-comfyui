@@ -592,6 +592,7 @@ app = modal.App(
                 "JOBS_CUTOFFTIME": str(JOBS_CUTOFFTIME),
                 # custom nodes specific env vars
                 "QCM_RESTARTED_AFTER_CRASH": "1", # ComfyUI-QueueControlMax
+                "COMFYUI_MOBILE_TELEMETRY": "0", # comfyui-mobile-frontend
             }
         ),
     ]
