@@ -243,14 +243,6 @@ class ComfyMCP:
 
         async def mcp_url_key(request):
             key = request.path_params["key"].encode()
-            print(
-                "MCP URL key diagnostic:",
-                f"configured={bool(url_key)}",
-                f"length={len(url_key)}",
-                f"received_length={len(key)}",
-                f"matches={bool(url_key) and secrets.compare_digest(key, url_key)}",
-                flush=True,
-            )
             if not url_key or not secrets.compare_digest(key, url_key):
                 return Response("Not found", status_code=404)
             return await forward(request, auth=f"Bearer {token}")
