@@ -193,6 +193,8 @@ If `MCP_URL_KEY` is not set, this URL is off.
 
 **Warning:** A person who has this URL can control your ComfyUI and use your GPU. Do not share it. The URL can also show in logs. If the URL leaks, change `MCP_URL_KEY` and deploy again.
 
+**Note:** If the `Tool Call` didn't get a reply after 120 seconds, try increasing the `COMFYUI_MCP_HTTP_TIMEOUT_S` value to 180 or higher (the default is 120 seconds), since it could be waiting for ComfyUI's cold-boot.
+
 ### Get Output Files
 
 Use this link to open a file:
