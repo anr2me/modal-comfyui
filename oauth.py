@@ -29,6 +29,13 @@ REDIRECT_URIS = {
     "https://claude.com/api/mcp/auth_callback",
     "https://chatgpt.com/connector_platform_oauth_redirect",
     "https://vscode.dev/redirect",
+    "https://grok.com/connectors-oauth-exchange-code/",
+    "https://callback.mistral.ai/v1/integrations_auth/oauth2_callback",
+    "https://www.perplexity.ai/rest/connections/oauth_callback",
+    "https://enterprise.perplexity.ai/rest/connections/oauth_callback",
+    # Cursor and Grok Bot
+    "cursor://anysphere.cursor-mcp/oauth/callback",
+    "https://www.cursor.com/agents/mcp/oauth/callback",
 }
 REDIRECT_PATTERNS = (
     # Gemini: https://developers.google.com/connected-apps/mcp/oauth

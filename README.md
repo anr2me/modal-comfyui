@@ -209,6 +209,8 @@ Use this method for Gemini or Microsoft Copilot Studio. You do not need a new se
 
 For Copilot Studio, add the server as an MCP tool. Select **OAuth 2.0**, then select the type **Dynamic discovery**.
 
+For Grok, Le Chat and Perplexity, add the `/mcp` URL and select OAuth.
+
 For GitHub Copilot, you can use method 1.
 
 Method 1 and method 2 continue to operate.
@@ -217,7 +219,7 @@ Method 1 and method 2 continue to operate.
 
 To remove all OAuth access, change `COMFYUI_MCP_HTTP_TOKEN` and deploy again. You must also update the clients that use this token in a header. An access token operates for 1 hour. The client gets new access tokens with a refresh token, which operates for 1 year.
 
-The server accepts only the sign-in return addresses (redirect URIs) of Gemini, Claude, ChatGPT, Copilot Studio, VS Code and local tools. To add other addresses, add `OAUTH_REDIRECT_URIS` to the secret. Put a space between the addresses. If the server refuses an address, the log shows `oauth: refused redirect URI`.
+The server accepts only the sign-in return addresses (redirect URIs) of Gemini, Claude, ChatGPT, Copilot Studio, VS Code, Grok, Le Chat, Perplexity, Cursor and local tools. To add other addresses, add `OAUTH_REDIRECT_URIS` to the secret. Put a space between the addresses. If the server refuses an address, the log shows `oauth: refused redirect URI`.
 
 If you use a custom domain or a proxy and the sign-in shows incorrect addresses, add `MCP_PUBLIC_URL=https://YOUR-MCP-URL` to the secret.
 
