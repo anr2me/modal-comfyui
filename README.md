@@ -353,6 +353,19 @@ mcp: POST rpc='tools/call' tool='volume_files' agent='example-client/1.0'
 
 The log does not include the arguments of the tool, the token, or the URL key.
 
+If a client cannot connect, look for these lines:
+
+| Line starts with | Meaning |
+| --- | --- |
+| `oauth: client registered` | The client found the server and registered. |
+| `oauth: sign-in accepted` | The MCP token was correct. The server sent the client back to its return address. |
+| `oauth: token issued` | The client got its tokens. |
+| `oauth: error` or `oauth: authorize refused` | A sign-in step failed. The line gives the cause. |
+| `mcp: 401` | A request had no token or a bad token. The first request of a client usually has no token. |
+| `mcp: reply` | The MCP server refused a request. The line shows the status and some request headers. |
+
+The log does not include sign-in codes, access tokens, refresh tokens or client secrets.
+
 ##### Keep Recent Files in the Trash
 
 Use `older_than_days` with the `empty_trash` action. It sets the minimum time that a file must be in the trash before the server deletes it.

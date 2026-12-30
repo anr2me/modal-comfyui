@@ -216,10 +216,17 @@ class ComfyMCP:
                 result = await files.call(params.get("arguments") or {})
                 return JSONResponse({"jsonrpc": "2.0", "id": message.get("id"), "result": result})
 
+            def log_status(status):
+                if status >= 400:
+                    names = ("accept", "content-type", "mcp-protocol-version", "origin")
+                    seen = {n: request.headers.get(n) for n in names}
+                    print(f"mcp: reply {status} {detail} {seen}", flush=True)
+
             if method == "tools/list":
                 upstream = await client.post(
                     "/mcp", headers=upstream_headers(request, auth), content=body)
                 data = upstream.content
+                log_status(upstream.status_code)
                 if upstream.status_code == 200:
                     data = add_tool_to_tools_list(data, upstream.headers.get("content-type", ""))
                 drop = {"content-length", "transfer-encoding", "connection", "content-encoding"}
@@ -238,6 +245,7 @@ class ComfyMCP:
                 ),
                 stream=True,
             )
+            log_status(upstream.status_code)
             drop = {"content-length", "transfer-encoding", "connection"}
             return StreamingResponse(
                 upstream.aiter_raw(),
@@ -249,6 +257,8 @@ class ComfyMCP:
         async def mcp(request):
             # Accepts the MCP token or an OAuth access token.
             if not oauth.authorized(request):
+                sent = "a bad token" if "authorization" in request.headers else "no token"
+                print(f"mcp: 401 {request.method}, {sent}", flush=True)
                 return oauth.unauthorized(request)
             return await forward(request, auth=f"Bearer {token}")
 

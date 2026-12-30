@@ -87,6 +87,8 @@ def short_hash(text: str) -> str:
 
 
 def error(code: str, description: str = "", status: int = 400):
+    # Never print codes, tokens or secrets.
+    print(f"oauth: error {code} {description}", flush=True)
     body = {"error": code}
     if description:
         body["error_description"] = description
@@ -209,6 +211,7 @@ class OAuth:
         if method != "none":
             reply["client_secret"] = self.mac(f"secret.{client_id}")
             reply["client_secret_expires_at"] = 0
+        print(f"oauth: client registered, auth method {method}", flush=True)
         return JSONResponse(reply, status_code=201, headers=NO_STORE)
 
     def page(self, params: dict, message: str = "", status: int = 200):
@@ -230,10 +233,12 @@ class OAuth:
         # Never redirect to a URI that this client did not register.
         # An address that is no longer allowed stops here too.
         if client is None or short_hash(uri) not in client["r"] or not self.redirect_ok(uri):
+            print("oauth: authorize refused, unknown client or redirect URI", flush=True)
             return Response("Unknown client or redirect URI.", status_code=400)
         if (params.get("response_type") != "code"
                 or params.get("code_challenge_method") != "S256"
                 or not params.get("code_challenge")):
+            print("oauth: authorize refused, no PKCE S256", flush=True)
             return Response("The request must use a code with PKCE S256.", status_code=400)
         if not post:
             return self.page(params)
@@ -244,6 +249,7 @@ class OAuth:
             "c": short_hash(params["client_id"]), "r": short_hash(uri),
             "p": params["code_challenge"], "n": secrets.token_hex(8),
             "exp": int(time.time()) + CODE_TTL})
+        print(f"oauth: sign-in accepted, returns to {urlsplit(uri).netloc}", flush=True)
         query = {"code": code}
         if "state" in params:
             query["state"] = params["state"]
@@ -260,14 +266,15 @@ class OAuth:
             try:
                 user, _, password = base64.b64decode(basic).decode().partition(":")
             except ValueError:
-                return error("invalid_client", status=401)
+                return error("invalid_client", "Bad Basic header.", status=401)
             client_id, secret = unquote(user), unquote(password)
         client = self.read("client", client_id)
         if client is None:
-            return error("invalid_client", status=401)
+            return error("invalid_client", "Unknown client ID.", status=401)
         if client["m"] != "none" and not hmac.compare_digest(
                 secret.encode(), self.mac(f"secret.{client_id}").encode()):
-            return error("invalid_client", status=401)
+            why = "Wrong client secret." if secret else "No client secret."
+            return error("invalid_client", why, status=401)
         owner = short_hash(client_id)
         grant = form.get("grant_type")
 
@@ -277,11 +284,19 @@ class OAuth:
             if (code is None or code["c"] != owner
                     or code["r"] != short_hash(form.get("redirect_uri", ""))
                     or not hmac.compare_digest(code["p"].encode(), challenge.encode())):
-                return error("invalid_grant")
+                if code is None:
+                    why = "The code is wrong or expired."
+                elif code["c"] != owner:
+                    why = "The code belongs to another client."
+                elif code["r"] != short_hash(form.get("redirect_uri", "")):
+                    why = "redirect_uri does not match."
+                else:
+                    why = "PKCE check failed." if form.get("code_verifier") else "No code_verifier."
+                return error("invalid_grant", why)
             now = time.time()
             self.used_codes = {n: e for n, e in self.used_codes.items() if e > now}
             if code["n"] in self.used_codes:
-                return error("invalid_grant")
+                return error("invalid_grant", "The code was already used.")
             self.used_codes[code["n"]] = code["exp"]
             refresh = self.sign("refresh", {"c": owner, "exp": int(now) + REFRESH_TTL})
         elif grant == "refresh_token":
@@ -289,10 +304,11 @@ class OAuth:
             refresh = form.get("refresh_token", "")
             data = self.read("refresh", refresh)
             if data is None or data["c"] != owner:
-                return error("invalid_grant")
+                return error("invalid_grant", "Bad refresh token.")
         else:
             return error("unsupported_grant_type")
 
+        print(f"oauth: token issued for grant {grant}", flush=True)
         access = self.sign("access", {"c": owner, "exp": int(time.time()) + ACCESS_TTL})
         return JSONResponse({
             "access_token": access, "token_type": "Bearer", "expires_in": ACCESS_TTL,
