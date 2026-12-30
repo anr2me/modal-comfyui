@@ -221,6 +221,9 @@ class ComfyMCP:
                     names = ("accept", "content-type", "mcp-protocol-version", "origin")
                     seen = {n: request.headers.get(n) for n in names}
                     print(f"mcp: reply {status} {detail} {seen}", flush=True)
+                    # Handshake data only. It holds no secret and no tool arguments.
+                    if method == "initialize":
+                        print(f"mcp: initialize params {json.dumps(params)[:1500]}", flush=True)
 
             if method == "tools/list":
                 upstream = await client.post(
@@ -246,6 +249,23 @@ class ComfyMCP:
                 stream=True,
             )
             log_status(upstream.status_code)
+            if upstream.status_code >= 400:
+                # Read an error reply here, so that a broken read does not crash.
+                data = b""
+                try:
+                    async for chunk in upstream.aiter_bytes():
+                        data += chunk
+                except httpx.HTTPError as e:
+                    print(f"mcp: error reply cut off: {e!r}", flush=True)
+                finally:
+                    await upstream.aclose()
+                print(f"mcp: reply body {data[:500]!r}", flush=True)
+                drop = {"content-length", "transfer-encoding", "connection", "content-encoding"}
+                return Response(
+                    data,
+                    status_code=upstream.status_code,
+                    headers={k: v for k, v in upstream.headers.items() if k not in drop},
+                )
             drop = {"content-length", "transfer-encoding", "connection"}
             return StreamingResponse(
                 upstream.aiter_raw(),

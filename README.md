@@ -362,7 +362,8 @@ If a client cannot connect, look for these lines:
 | `oauth: token issued` | The client got its tokens. |
 | `oauth: error` or `oauth: authorize refused` | A sign-in step failed. The line gives the cause. |
 | `mcp: 401` | A request had no token or a bad token. The first request of a client usually has no token. |
-| `mcp: reply` | The MCP server refused a request. The line shows the status and some request headers. |
+| `mcp: reply` | The MCP server refused a request. The line shows the status and some request headers, or the reply text. |
+| `mcp: initialize params` | The data that a client sent when the first request failed. It includes the name and the functions of the client. |
 
 The log does not include sign-in codes, access tokens, refresh tokens or client secrets.
 
