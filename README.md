@@ -170,7 +170,11 @@ A new release can contain errors. If it does, set `MCP_VERSION` to the last vers
 
 ### Connect Your Client
 
-There are two methods. If your client can send a request header, use the first method.
+There are three methods:
+
+- If your client can send a request header, use method 1.
+- If your client accepts only a URL, use method 2.
+- If your client needs OAuth, for example Gemini, use method 3.
 
 #### Method 1: Request Header
 
@@ -181,7 +185,7 @@ For a Claude custom connector, select no sign-in. Then add the header in `Reques
 
 #### Method 2: Key in the URL
 
-Use this method for a client that accepts only a URL, for example a ChatGPT custom connector.
+Use this method for a client that accepts only a URL, for example a ChatGPT custom connector. Gemini does not accept this method.
 
 1. Create a new long random value. Use only letters and numbers. Do not use the value of `FILE_KEY` or `COMFYUI_MCP_HTTP_TOKEN`.
 2. Add `MCP_URL_KEY=YOUR_URL_KEY` to the secret. Include all the other values and add `--force` (i.e. `modal secret create comfyui-mcp --force \`).
@@ -192,6 +196,28 @@ Use this method for a client that accepts only a URL, for example a ChatGPT cust
 If `MCP_URL_KEY` is not set, this URL is off.
 
 **Warning:** A person who has this URL can control your ComfyUI and use your GPU. Do not share it. The URL can also show in logs. If the URL leaks, change `MCP_URL_KEY` and deploy again.
+
+#### Method 3: Sign In with OAuth
+
+Use this method for Gemini. You do not need a new secret, a client ID or a client secret.
+
+1. Deploy the server with `modal deploy mcp_app.py`.
+2. Add a custom MCP connector with this URL: `https://YOUR-MCP-URL/mcp`
+3. If the client shows fields for a client ID and a client secret, keep them empty.
+4. The client opens the sign-in page of your server. Make sure that the address is your MCP URL.
+5. Enter `YOUR_MCP_TOKEN` and tap **Allow**.
+
+Method 1 and method 2 continue to operate.
+
+**Warning:** Enter the token only if you started the connection. A person who sends you a sign-in link can try to get access to your server.
+
+To remove all OAuth access, change `COMFYUI_MCP_HTTP_TOKEN` and deploy again. You must also update the clients that use this token in a header. An access token operates for 1 hour. The client gets new access tokens with a refresh token, which operates for 1 year.
+
+The server accepts only the sign-in return addresses (redirect URIs) of Gemini, Claude, ChatGPT and local tools. To add other addresses, add `OAUTH_REDIRECT_URIS` to the secret. Put a space between the addresses. If the server refuses an address, the log shows `oauth: refused redirect URI`.
+
+If you use a custom domain or a proxy and the sign-in shows incorrect addresses, add `MCP_PUBLIC_URL=https://YOUR-MCP-URL` to the secret.
+
+**Note:** When you create the secret again, include all the values and add `--force`.
 
 **Note:** If the `Tool Call` didn't get a reply after 120 seconds, try increasing the `COMFYUI_MCP_HTTP_TIMEOUT_S` value to 180 or higher (the default is 120 seconds), since it could be waiting for ComfyUI's cold-boot.
 
