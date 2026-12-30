@@ -192,7 +192,12 @@ class ComfyMCP:
             return FileResponse(path)
 
         def upstream_headers(request, auth=None):
-            skip = {"host", "content-length", "connection", "accept-encoding"}
+            # The body is sent again with a Content-Length. Do not forward the
+            # headers of the first connection. With Transfer-Encoding and
+            # Content-Length together, comfyui-mcp answers 400.
+            skip = {"host", "content-length", "connection", "accept-encoding",
+                    "transfer-encoding", "te", "trailer", "upgrade", "keep-alive",
+                    "expect", "proxy-authorization", "proxy-connection"}
             headers = {k: v for k, v in request.headers.items() if k not in skip}
             if auth:
                 headers.pop("x-api-key", None)
