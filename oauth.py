@@ -190,7 +190,8 @@ class OAuth:
             return error("invalid_redirect_uri")
         bad = [u for u in uris if not self.redirect_ok(u)]
         if bad:
-            print(f"oauth: refused redirect URI {bad[0]!r:.200}", flush=True)
+            for u in bad:
+                print(f"oauth: refused redirect URI {u!r:.200}", flush=True)
             return error("invalid_redirect_uri", "This redirect URI is not allowed.")
         if method not in ("none", "client_secret_post", "client_secret_basic"):
             return error("invalid_client_metadata", "Unsupported auth method.")
@@ -227,7 +228,8 @@ class OAuth:
         client = self.read("client", params.get("client_id", ""))
         uri = params.get("redirect_uri", "")
         # Never redirect to a URI that this client did not register.
-        if client is None or short_hash(uri) not in client["r"]:
+        # An address that is no longer allowed stops here too.
+        if client is None or short_hash(uri) not in client["r"] or not self.redirect_ok(uri):
             return Response("Unknown client or redirect URI.", status_code=400)
         if (params.get("response_type") != "code"
                 or params.get("code_challenge_method") != "S256"

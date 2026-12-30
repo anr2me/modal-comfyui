@@ -219,7 +219,31 @@ Method 1 and method 2 continue to operate.
 
 To remove all OAuth access, change `COMFYUI_MCP_HTTP_TOKEN` and deploy again. You must also update the clients that use this token in a header. An access token operates for 1 hour. The client gets new access tokens with a refresh token, which operates for 1 year.
 
-The server accepts only the sign-in return addresses (redirect URIs) of Gemini, Claude, ChatGPT, Copilot Studio, VS Code, Grok, Le Chat, Perplexity, Cursor and local tools. To add other addresses, add `OAUTH_REDIRECT_URIS` to the secret. Put a space between the addresses. If the server refuses an address, the log shows `oauth: refused redirect URI`.
+The server accepts only the sign-in return addresses (redirect URIs) of Gemini, Claude, ChatGPT, Copilot Studio, VS Code, Grok, Le Chat, Perplexity, Cursor and local tools.
+
+##### Add a New Client
+
+You can allow a new client without a change to the source code.
+
+1. Try to connect the client. The connection fails.
+2. Open the log of the MCP app in the Modal dashboard.
+3. Find each line with `oauth: refused redirect URI`. Copy the address between the quotation marks.
+4. Make sure that the address belongs to the client that you want to use.
+5. Add `OAUTH_REDIRECT_URIS` to the secret. Put a space between the addresses:
+   ```bash
+   modal secret create comfyui-mcp --force \
+     OAUTH_REDIRECT_URIS="https://example.com/callback https://example.org/callback" \
+     ...
+   ```
+   Replace `...` with all the other values of the secret.
+6. Deploy the server again with `modal deploy mcp_app.py`.
+7. Connect the client again.
+
+The server compares these addresses exactly. To block an added address, remove it from the secret and deploy again. This stops new sign-ins. To also remove access that you gave before, change `COMFYUI_MCP_HTTP_TOKEN`.
+
+##### Client Records
+
+The server does not keep a list of registered clients. It puts the registration data in the client ID and signs it. Thus, you cannot remove one client only.
 
 If you use a custom domain or a proxy and the sign-in shows incorrect addresses, add `MCP_PUBLIC_URL=https://YOUR-MCP-URL` to the secret.
 
