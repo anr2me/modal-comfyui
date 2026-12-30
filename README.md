@@ -217,7 +217,24 @@ Method 1 and method 2 continue to operate.
 
 **Warning:** Enter the token only if you started the connection. A person who sends you a sign-in link can try to get access to your server.
 
-To remove all OAuth access, change `COMFYUI_MCP_HTTP_TOKEN` and deploy again. You must also update the clients that use this token in a header. An access token operates for 1 hour. The client gets new access tokens with a refresh token, which operates for 1 year.
+To remove all OAuth access, change `COMFYUI_MCP_HTTP_TOKEN` and deploy again. You must also update the clients that use this token in a header.
+
+##### How Long a Sign-In Stays Active
+
+You sign in one time. The client then stays connected for 1 year.
+
+The client uses two tokens:
+
+- The access token operates for 1 hour.
+- The refresh token operates for 1 year. The client uses it to get a new access token.
+
+The client renews the access token automatically. You do not lose the connection each hour, and you do not enter the MCP token again.
+
+You must sign in again in these conditions:
+
+- 1 year has passed since you signed in. Use of the server does not make this time longer.
+- You changed `COMFYUI_MCP_HTTP_TOKEN`.
+- The client deleted its saved tokens, for example after you removed the connector.
 
 The server accepts only the sign-in return addresses (redirect URIs) of Gemini, Claude, ChatGPT, Copilot Studio, VS Code, Grok, Le Chat, Perplexity, Cursor and local tools.
 
