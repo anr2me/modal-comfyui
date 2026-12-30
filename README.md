@@ -236,7 +236,7 @@ You must sign in again in these conditions:
 - You changed `COMFYUI_MCP_HTTP_TOKEN`.
 - The client deleted its saved tokens, for example after you removed the connector.
 
-The server accepts only the sign-in return addresses (redirect URIs) of Gemini, Claude, ChatGPT, Copilot Studio, VS Code, Grok, Le Chat, Perplexity, Cursor and local tools.
+**Note:** The server accepts only the sign-in return addresses (redirect URIs) of Gemini, Claude, ChatGPT, Copilot Studio, VS Code, Grok, Le Chat, Perplexity, Cursor and local tools.
 
 ##### Add a New Client
 
@@ -265,8 +265,6 @@ The server does not keep a list of registered clients. It puts the registration 
 If you use a custom domain or a proxy and the sign-in shows incorrect addresses, add `MCP_PUBLIC_URL=https://YOUR-MCP-URL` to the secret.
 
 **Note:** When you create the secret again, include all the values and add `--force`.
-
-**Note:** If the `Tool Call` didn't get a reply after 120 seconds, try increasing the `COMFYUI_MCP_HTTP_TIMEOUT_S` value to 180 or higher (the default is 120 seconds), since it could be waiting for ComfyUI's cold-boot.
 
 ### Get Output Files
 
@@ -458,6 +456,8 @@ The server keeps the hash cache and the temporary files in `/cache/.comfyui-mcp`
 ### Use Fewer Tokens
 
 The server has many tools, and their definitions use many tokens. To show only 3 tools that find and call the other tools, add `COMFYUI_MCP_TOOL_MODE=compact` to the secret. The `volume_files` tool stays in the list.
+
+**Note:** If the `Tool Call` didn't get a reply after 120 seconds, try changing the `COMFYUI_MCP_HTTP_TIMEOUT_S` value to 180 or higher (the default is 120 seconds), since it could be waiting for ComfyUI's cold-boot.
 
 ### Long Jobs
 
