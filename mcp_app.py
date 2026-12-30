@@ -13,6 +13,7 @@ import urllib.request
 from pathlib import Path
 
 import modal
+from oauth import OAuth
 from upload_page import CSP, PAGE
 from volume_tools import (
     TOOL_NAME,
@@ -58,7 +59,7 @@ image = (
         f"npm install -g comfyui-mcp@{MCP_VERSION}",
     )
     .pip_install("fastapi", "httpx")
-    .add_local_python_source("volume_tools", "upload_page")
+    .add_local_python_source("volume_tools", "upload_page", "oauth")
 )
 
 app = modal.App("comfyui-mcp", image=image)
@@ -155,6 +156,12 @@ class ComfyMCP:
         # Optional: for clients that cannot send a request header.
         url_key = os.environ.get("MCP_URL_KEY", "").encode()
         token = os.environ["COMFYUI_MCP_HTTP_TOKEN"]
+        # Sign-in for clients that need OAuth, for example Gemini.
+        oauth = OAuth(
+            token,
+            public_url=os.environ.get("MCP_PUBLIC_URL", ""),
+            extra_redirects=os.environ.get("OAUTH_REDIRECT_URIS", ""),
+        )
         files = VolumeFiles(
             {"input": INPUT_DIR, "output": OUTPUT_DIR},
             STATE_DIR,
@@ -240,7 +247,10 @@ class ComfyMCP:
             )
 
         async def mcp(request):
-            return await forward(request)
+            # Accepts the MCP token or an OAuth access token.
+            if not oauth.authorized(request):
+                return oauth.unauthorized(request)
+            return await forward(request, auth=f"Bearer {token}")
 
         async def mcp_url_key(request):
             key = request.path_params["key"].encode()
@@ -332,5 +342,6 @@ class ComfyMCP:
                 Route("/input/{key}/{path:path}", input_file, methods=["PUT", "HEAD"]),
                 Route("/chunks/{key}/{id}", chunks, methods=["POST", "PATCH", "DELETE"]),
                 Route("/upload/{key}", upload_page),
+                *oauth.routes(),
             ]
         )
