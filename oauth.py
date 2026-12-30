@@ -28,11 +28,14 @@ REDIRECT_URIS = {
     "https://claude.ai/api/mcp/auth_callback",
     "https://claude.com/api/mcp/auth_callback",
     "https://chatgpt.com/connector_platform_oauth_redirect",
+    "https://vscode.dev/redirect",
 }
 REDIRECT_PATTERNS = (
     # Gemini: https://developers.google.com/connected-apps/mcp/oauth
     r"https://oauth-redirect(-sandbox|-test)?\.googleusercontent\.com/[ra]/[A-Za-z0-9_-]+",
     r"https://chatgpt\.com/connector/oauth/[A-Za-z0-9_-]+",
+    # Microsoft Copilot Studio: one shared address, or one for each connector.
+    r"https://global\.consent\.azure-apim\.net/redirect(/[A-Za-z0-9._-]+)?",
     # Local clients, for example a command-line tool.
     r"http://(localhost|127\.0\.0\.1)(:\d{1,5})?(/[A-Za-z0-9._~/-]*)?",
 )

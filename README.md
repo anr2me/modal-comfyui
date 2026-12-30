@@ -199,7 +199,7 @@ If `MCP_URL_KEY` is not set, this URL is off.
 
 #### Method 3: Sign In with OAuth
 
-Use this method for Gemini. You do not need a new secret, a client ID or a client secret.
+Use this method for Gemini or Microsoft Copilot Studio. You do not need a new secret, a client ID or a client secret.
 
 1. Deploy the server with `modal deploy mcp_app.py`.
 2. Add a custom MCP connector with this URL: `https://YOUR-MCP-URL/mcp`
@@ -207,13 +207,17 @@ Use this method for Gemini. You do not need a new secret, a client ID or a clien
 4. The client opens the sign-in page of your server. Make sure that the address is your MCP URL.
 5. Enter `YOUR_MCP_TOKEN` and tap **Allow**.
 
+For Copilot Studio, add the server as an MCP tool. Select **OAuth 2.0**, then select the type **Dynamic discovery**.
+
+For GitHub Copilot, you can use method 1.
+
 Method 1 and method 2 continue to operate.
 
 **Warning:** Enter the token only if you started the connection. A person who sends you a sign-in link can try to get access to your server.
 
 To remove all OAuth access, change `COMFYUI_MCP_HTTP_TOKEN` and deploy again. You must also update the clients that use this token in a header. An access token operates for 1 hour. The client gets new access tokens with a refresh token, which operates for 1 year.
 
-The server accepts only the sign-in return addresses (redirect URIs) of Gemini, Claude, ChatGPT and local tools. To add other addresses, add `OAUTH_REDIRECT_URIS` to the secret. Put a space between the addresses. If the server refuses an address, the log shows `oauth: refused redirect URI`.
+The server accepts only the sign-in return addresses (redirect URIs) of Gemini, Claude, ChatGPT, Copilot Studio, VS Code and local tools. To add other addresses, add `OAUTH_REDIRECT_URIS` to the secret. Put a space between the addresses. If the server refuses an address, the log shows `oauth: refused redirect URI`.
 
 If you use a custom domain or a proxy and the sign-in shows incorrect addresses, add `MCP_PUBLIC_URL=https://YOUR-MCP-URL` to the secret.
 
