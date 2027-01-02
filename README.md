@@ -475,7 +475,7 @@ The server has many tools, and their definitions use many tokens. To show only 3
 
 ### Long Jobs
 
-The MCP server checks the job status automatically while its container runs using the built-in job watcher (based on `COMFYUI_JOB_TIMEOUT_S` and `COMFYUI_JOB_POLL_INTERVAL_S`). These automatic checks keep the GPU container awake without the need for agent to poll the job status manually, thus can reduce token usage. The MCP container stops after 20 minutes (MCP container's scale-down window) without a request. For a job that is longer than 20 minutes, ask your agent to check the status every 15 minutes (or more often if the agent isn't receiving the job watcher's notifications). Also, make sure the mcp automatic check interval (default `COMFYUI_JOB_POLL_INTERVAL_S` is 2 seconds) should be less than the GPU container's idle/scale-down window (`MODAL_IDLETIME`), otherwise the job's id won't be valid anymore on the next cold-boot.
+The MCP server checks the job status automatically while its container runs using the built-in job watcher (based on `COMFYUI_JOB_TIMEOUT_S` and `COMFYUI_JOB_POLL_INTERVAL_S`). These automatic checks keep the GPU container awake without the need for agent to poll the job status manually, thus can reduce token usage. The MCP container stops after 31 minutes (MCP container's scale-down window) without a request. For a job that is longer than 31 minutes, ask your agent to check the status every 25 minutes (or more often if the agent isn't receiving the job watcher's notifications). Also, make sure the MCP server's automatic check interval (default `COMFYUI_JOB_POLL_INTERVAL_S` is 2 seconds) to be less than the GPU container's idle/scale-down window (`MODAL_IDLETIME`), otherwise the job's id won't be valid anymore on the next cold-boot.
 
 The MCP server's job watcher stops these checks after 30 minutes (default `COMFYUI_JOB_TIMEOUT_S` is 1800 seconds). To change this limit, add `COMFYUI_JOB_TIMEOUT_S` to the secret. When you create the secret again, include all the values and add `--force` (i.e. `modal secret create comfyui-mcp --force \`).
 
@@ -490,8 +490,9 @@ It's recommended to wake the GPU container (ie. using `get_system_stats`) before
 - **GPU Snapshots**: Fast startup times using Modal's GPU snapshots (cold-start can be under 3 seconds).
 - **Model Caching**: Uses Modal Volumes to cache models across runs (modal's persistent volume is free for the first 1 TiB).
 - **Custom Node Management**: Integrated with `comfy-cli` for easy plugin installation.
-- **Mixed CPU and GPU instance**: Create/Edit your workflows using CPU-only instance for cheaper rates, but runs workflows on GPU instance seamlessly. Also have persistent completed jobs across sessions with their output assets accessible from Media Assets panel.  *<b>Note:</b> ComfyMix relies on websocket connection, thus it shouldn't be used as an endpoint for third-party frontend/client.*
-- **MCP Server**: Using `comfyui-mcp` with add-on tools for AI agents to manage.
+- **Mixed CPU and GPU instance**: Create/Edit your workflows using CPU-only instance for cheaper rates, but runs workflows on GPU instance seamlessly. Also have persistent completed jobs across sessions with their output assets accessible from Media Assets panel.
+*<b>Note:</b> ComfyMix relies on websocket connection to re-routes the built-in ComfyUI frontend's API requests, thus it shouldn't be used as an endpoint for third-party frontend/client that use a different API and doesn't maintain the websocket connection.*
+- **MCP Server**: Using `comfyui-mcp` with add-on tools for AI agents to manage. It also provides a simple Web UI for uploading input files with resume support (file operations on persistent volume are using CPU-only container).
 - **Pre-installed Wheels**:
   - PyTorch+CUDA 13.0
   - FlashAttention 2.8.3, 3, and 4
