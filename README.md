@@ -475,11 +475,12 @@ The server has many tools, and their definitions use many tokens. To show only 3
 
 ### Long Jobs
 
-The server checks the job status while its container runs. These checks keep the GPU container awake. The MCP container stops after 20 minutes without a request. For a job that is longer than 20 minutes, ask your agent to check the status every 15 minutes or less. However, the check interval should be less than the GPU container's idle/scale-down window (`MODAL_IDLETIME`), otherwise the job's id won't be valid anymore on the next cold-boot after the job was done.
+The MCP server checks the job status automatically while its container runs using the built-in job watcher (based on `COMFYUI_JOB_TIMEOUT_S` and `COMFYUI_JOB_POLL_INTERVAL_S`). These automatic checks keep the GPU container awake without the need for agent to poll the job status manually, thus can reduce token usage. The MCP container stops after 20 minutes (MCP container's scale-down window) without a request. For a job that is longer than 20 minutes, ask your agent to check the status every 15 minutes (or more often if the agent isn't receiving the job watcher's notifications). Also, make sure the mcp automatic check interval (default `COMFYUI_JOB_POLL_INTERVAL_S` is 2 seconds) should be less than the GPU container's idle/scale-down window (`MODAL_IDLETIME`), otherwise the job's id won't be valid anymore on the next cold-boot.
 
-The server stops these checks after 30 minutes. To change this limit, add `COMFYUI_JOB_TIMEOUT_S` (in seconds) to the secret. When you create the secret again, include all the values and add `--force` (i.e. `modal secret create comfyui-mcp --force \`).
+The MCP server's job watcher stops these checks after 30 minutes (default `COMFYUI_JOB_TIMEOUT_S` is 1800 seconds). To change this limit, add `COMFYUI_JOB_TIMEOUT_S` to the secret. When you create the secret again, include all the values and add `--force` (i.e. `modal secret create comfyui-mcp --force \`).
 
-One request to the server can run for up to 30 minutes. A request that starts the GPU container can wait for a free GPU. If the request is longer than 30 minutes, the server stops it. Send the request again.
+One request to the MCP server can run for up to 30 minutes (`COMFYUI_JOB_TIMEOUT_S` value). A request that starts the GPU container can wait for a free GPU. If the request is longer than 30 minutes, the server stops it. Send the request again.  
+It's recommended to wake the GPU container (ie. using `get_system_stats`) before sending the prompt.
 
 **Note:** The MCP might not be able to resume jobs paused (i.e. after restarting) by `ComfyUI-QueueControl` custom nodes, thus user will need to manually clicked the Resume button. Alternatively, use `ComfyUI-QueueControlMax` custom nodes instead for auto-resume support.
 
